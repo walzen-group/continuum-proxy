@@ -197,6 +197,11 @@ jobs:
             nix copy --no-check-sigs --from "$store" "$(nix eval --raw .#proxy-profile.outPath)"
           fi
           nix build --no-update-lock-file .#proxy-profile -o profile-result
+          nix path-info --recursive "$(readlink -e profile-result)" > "$RUNNER_TEMP/profile-paths"
+          if grep -E '/[a-z0-9]+-(agy|claude)([-_.]|$)' "$RUNNER_TEMP/profile-paths"; then
+            echo 'Refusing to cache a vendor client in the public profile' >&2
+            exit 1
+          fi
           if [[ "$CACHED" != true ]]; then
             nix copy --to "$store?compression=zstd" "$(readlink -e profile-result)"
           fi
@@ -214,6 +219,7 @@ jobs:
           path: ${{ runner.temp }}/base.tar.zst
           key: proxy-base-${{ steps.inputs.outputs.image }}
       - name: Load or build the pinned base
+        shell: bash
         env:
           CACHED: ${{ steps.base.outputs.cache-hit }}
         run: |
@@ -222,6 +228,14 @@ jobs:
           else
             nix build --no-update-lock-file .#proxy-image -o image-result
             docker import image-result/tarball/nixos-system-x86_64-linux.tar.gz proxy-base:local
+          fi
+          docker run --rm --network none --entrypoint /sw/bin/bash proxy-base:local \
+            -c 'printf "%s\n" /nix/store/*' > "$RUNNER_TEMP/base-paths"
+          if grep -E '/[a-z0-9]+-(agy|claude)([-_.]|$)' "$RUNNER_TEMP/base-paths"; then
+            echo 'Refusing to export a vendor client in the public image' >&2
+            exit 1
+          fi
+          if [[ "$CACHED" != true ]]; then
             docker save proxy-base:local | zstd -T0 -1 -o "$RUNNER_TEMP/base.tar.zst"
           fi
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
