@@ -22,6 +22,9 @@ base.overrideAttrs (old: {
     set -eu
     ${old.extraCommands}
     mkdir -p bin usr/bin run/current-system etc/ssl/certs tmp
+    # The tarball builder copies the NixOS bin directory with its store
+    # permissions. Only the staging copy needs to accept the shell link.
+    chmod u+w bin
     chmod 1777 tmp
     ln -s ${profile} run/current-system/sw
     ln -s ${profile}/bin/bash bin/sh
