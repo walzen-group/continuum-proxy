@@ -104,7 +104,14 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends bubblewrap
           bwrap --version
-      - run: go test -v ./...
+          # Ubuntu 24.04 restricts unprivileged user namespaces. Grant
+          # them to the packaged launcher, not to the runner as a whole.
+          if [[ $(sysctl -n kernel.apparmor_restrict_unprivileged_userns) == 1 ]]; then
+            printf '%s\n' 'abi <abi/4.0>,' \
+              'profile bwrap /usr/bin/bwrap flags=(unconfined) {' \
+              '  userns,' '}' | sudo apparmor_parser -r
+          fi
+      - run: go test -v -count=1 ./...
         env:
           CONTINUUM_REQUIRE_BWRAP: '1'
 
