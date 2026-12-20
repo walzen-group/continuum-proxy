@@ -38,27 +38,38 @@ jobs:
             test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$(git rev-parse HEAD)"
           fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: hashFiles('cmd/**/*.go') != ''
         with:
           pattern: platform-*
           path: dist
           merge-multiple: true
       - name: Check assets and calculate SHA256SUMS
         run: |
-          mkdir -p dist
-          if [[ -d cmd ]]; then
-            for platform in {linux,darwin}-{amd64,arm64}; do
-              test -s "dist/continuum-proxy-$platform.tar.gz"
-            done
-          else
-            git archive --format=tar.gz --prefix="continuum-proxy-$TAG/" \
-              -o dist/continuum-proxy-protocol.tar.gz HEAD go.mod go.sum README.md protocol
-          fi
-          if [[ -f flake.nix ]]; then test -s dist/continuum-proxy-image-linux-amd64.tar.gz; fi
           cd dist
+          for platform in {linux,darwin}-{amd64,arm64} image-linux-amd64; do
+            test -s "continuum-proxy-$platform.tar.gz"
+          done
           sha256sum -- *.tar.gz > SHA256SUMS
           sha256sum -c SHA256SUMS
       - name: Publish the tested commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "$TAG" --notes "Commit $GITHUB_SHA"
+      - name: Verify published checksums, archive and image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$TAG" --dir published
+          cd published
+          cmp SHA256SUMS ../dist/SHA256SUMS
+          sha256sum -c SHA256SUMS
+          tar -xzf continuum-proxy-linux-amd64.tar.gz
+          docker load -i continuum-proxy-image-linux-amd64.tar.gz
+          ./continuum-proxy probe | tee /dev/stderr | jq -e --arg sha "$GITHUB_SHA" '.commit == $sha'
+          docker run --rm --network none --entrypoint /usr/local/bin/continuum-proxy "proxy:$GITHUB_SHA" probe |
+            tee /dev/stderr | jq -e --arg sha "$GITHUB_SHA" '.commit == $sha'
+          container=$(docker create "proxy:$GITHUB_SHA")
+          trap 'docker rm -v "$container"' EXIT
+          for cmd in continuum continuum-proxy continuum-sandbox continuum-proxy-supervisor; do
+            docker cp "$container:/usr/local/bin/$cmd" "image-$cmd"
+            cmp "$cmd" "image-$cmd"
+          done
