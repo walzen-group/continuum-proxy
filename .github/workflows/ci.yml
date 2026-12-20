@@ -184,7 +184,7 @@ jobs:
           done
       - name: Cache only the tool profile closure
         id: profile
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/profile-store
           key: proxy-profile-${{ steps.inputs.outputs.profile }}
@@ -202,29 +202,43 @@ jobs:
           fi
           image/namespace-policy.sh "$RUNNER_TEMP"
           image/setup-smoke.sh
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.profile.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/profile-store
+          key: ${{ steps.profile.outputs.cache-primary-key }}
       - name: Cache the imported NixOS base independently of Go
         id: base
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/base.tar.gz
+          path: ${{ runner.temp }}/base.tar.zst
           key: proxy-base-${{ steps.inputs.outputs.image }}
       - name: Load or build the pinned base
         env:
           CACHED: ${{ steps.base.outputs.cache-hit }}
         run: |
           if [[ "$CACHED" == true ]]; then
-            docker load -i "$RUNNER_TEMP/base.tar.gz"
+            zstd -dc "$RUNNER_TEMP/base.tar.zst" | docker load
           else
             nix build --no-update-lock-file .#proxy-image -o image-result
             docker import image-result/tarball/nixos-system-x86_64-linux.tar.gz proxy-base:local
-            docker save proxy-base:local | gzip -1 > "$RUNNER_TEMP/base.tar.gz"
+            docker save proxy-base:local | zstd -T0 -1 -o "$RUNNER_TEMP/base.tar.zst"
           fi
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.base.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/base.tar.zst
+          key: ${{ steps.base.outputs.cache-primary-key }}
       - name: Add the tested archive and check an empty volume offline
         run: |
           mkdir bin
           tar -xzf continuum-proxy-linux-amd64.tar.gz -C bin
           docker build -f Dockerfile --build-arg BASE_IMAGE=proxy-base:local -t "proxy:$GITHUB_SHA" bin
+          # A partially masked /proc prevents an unprivileged child PID
+          # namespace from mounting its own procfs. Keep uid 1000, zero
+          # capabilities, no new privileges and the private PID namespace.
           opts=(--cap-drop ALL --security-opt no-new-privileges --security-opt apparmor=proxy-smoke
+                --security-opt systempaths=unconfined
                 --security-opt "seccomp=$RUNNER_TEMP/proxy.json")
           image/smoke.sh "proxy:$GITHUB_SHA" "$GITHUB_SHA" public "${opts[@]}"
           scripts/add-local-clients.sh "proxy:$GITHUB_SHA" proxy-local:smoke

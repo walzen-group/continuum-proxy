@@ -44,10 +44,11 @@ continuum-sandbox --settings sandbox.json -- bash -euc '
     test ! -r ../state/proxy/hidden
     echo ok >output
     command -v continuum
+    export HOME=$PWD
     git --version
     mutagen version
     for client in "$@"; do
-        HOME=$PWD timeout 30 "$client" --version
+        timeout 30 "$client" --version
     done
 ' smoke $clients
 test "$(cat work/output)" = ok
