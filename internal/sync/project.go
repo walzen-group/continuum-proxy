@@ -92,12 +92,6 @@ func (p *ProjectSyncer) checkoutFor(project string) (string, error) {
 	return filepath.Abs(dir)
 }
 
-func (p *ProjectSyncer) mutagenFor(project string) (Mutagen, string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.mutagen, p.sessions[project]
-}
-
 // CaptureSnapshot captures the recoverable original Git tip, index state, eligible
 // working files, new paths, deletions, and file contents.
 // On the second request for the same (project, version) after staging has completed,
@@ -208,7 +202,7 @@ func (p *ProjectSyncer) StageCandidate(ctx context.Context, req v1.HandoffStageR
 		return v1.HandoffVerifyResponse{Project: req.Project, AssignmentVersion: req.AssignmentVersion, MismatchDetail: err.Error()}, err
 	}
 
-	mutagen, session := p.mutagenFor(req.Project)
+	mutagen, session := p.mutagen, p.sessions[req.Project]
 	if mutagen != nil && session != "" {
 		if err := mutagen.Sync(ctx, stageDir, session); err != nil {
 			return v1.HandoffVerifyResponse{
@@ -314,7 +308,7 @@ func (p *ProjectSyncer) verifyLocked(ctx context.Context, checkout string, req v
 		res.DeletedPaths = append(res.DeletedPaths, del)
 	}
 
-	mutagen, session := p.mutagenFor(req.Project)
+	mutagen, session := p.mutagen, p.sessions[req.Project]
 	if mutagen != nil && session != "" {
 		clean, detail, err := mutagen.Status(ctx, session)
 		if err != nil {
