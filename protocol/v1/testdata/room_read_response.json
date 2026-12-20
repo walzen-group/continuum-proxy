@@ -1,0 +1,8 @@
+{
+  "version": "v1",
+  "id": "room-3",
+  "kind": "room_read_response",
+  "payload": {
+    "content": "aGVsbG8K"
+  }
+}

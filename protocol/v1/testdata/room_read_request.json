@@ -1,0 +1,10 @@
+{
+  "version": "v1",
+  "id": "room-3",
+  "kind": "room_read_request",
+  "payload": {
+    "room": "atlas",
+    "session_id": 42,
+    "path": "notes.md"
+  }
+}

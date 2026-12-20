@@ -1,0 +1,13 @@
+{
+  "version": "v1",
+  "id": "update-1",
+  "kind": "update_command",
+  "payload": {
+    "target_commit": "cccccccccccccccccccccccccccccccccccccccc",
+    "release_url": "https://example.org/releases/v1.1.0",
+    "required_functions": [
+      "start",
+      "prompt"
+    ]
+  }
+}

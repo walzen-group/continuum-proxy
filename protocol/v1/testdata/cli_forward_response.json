@@ -1,0 +1,14 @@
+{
+  "version": "v1",
+  "id": "cli-1",
+  "kind": "cli_forward_response",
+  "payload": {
+    "status": 200,
+    "headers": {
+      "Content-Type": [
+        "text/plain"
+      ]
+    },
+    "body": "aGVsbG8K"
+  }
+}

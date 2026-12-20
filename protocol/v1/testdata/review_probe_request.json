@@ -1,0 +1,8 @@
+{
+  "version": "v1",
+  "id": "review-1",
+  "kind": "review_probe_request",
+  "payload": {
+    "folder": "repos/atlas"
+  }
+}

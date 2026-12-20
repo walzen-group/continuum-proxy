@@ -1,0 +1,10 @@
+{
+  "version": "v1",
+  "id": "check-1",
+  "kind": "check_path_request",
+  "payload": {
+    "session_id": 42,
+    "op": "read",
+    "path": "/data/schema.json"
+  }
+}

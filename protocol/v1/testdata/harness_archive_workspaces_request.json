@@ -1,0 +1,9 @@
+{
+  "version": "v1",
+  "id": "h-archive_workspaces",
+  "kind": "harness_request",
+  "payload": {
+    "method": "archive_workspaces",
+    "cwd": "state/seats/pool-1"
+  }
+}

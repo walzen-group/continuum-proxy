@@ -1,0 +1,10 @@
+{
+  "version": "v1",
+  "id": "transcript-1",
+  "kind": "transcript_request",
+  "payload": {
+    "session_id": 42,
+    "agent_id": "agent-42",
+    "offset": 0
+  }
+}

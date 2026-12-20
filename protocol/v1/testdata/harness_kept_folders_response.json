@@ -1,0 +1,10 @@
+{
+  "version": "v1",
+  "id": "h-kept_folders",
+  "kind": "harness_response",
+  "payload": {
+    "folders": [
+      "state/seats/pool-1"
+    ]
+  }
+}

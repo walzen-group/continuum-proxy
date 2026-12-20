@@ -1,0 +1,52 @@
+{
+  "version": "v1",
+  "id": "hello-1",
+  "kind": "hello",
+  "payload": {
+    "machine_id": "birch",
+    "machine_name": "Birch",
+    "version": "1.0.0",
+    "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "os": "linux",
+    "arch": "amd64",
+    "applied_revision": 7,
+    "capabilities": {
+      "Atlas": {
+        "project": "Atlas",
+        "allowed_roles": [
+          "atlas-coder"
+        ],
+        "capabilities": [
+          "git"
+        ],
+        "read_paths": [
+          "repos/atlas"
+        ],
+        "write_paths": [
+          "repos/atlas/src"
+        ]
+      }
+    },
+    "functions": [
+      "start",
+      "prompt"
+    ],
+    "logins": [
+      {
+        "provider": "example",
+        "account_id": "acct-1",
+        "account_label": "Work",
+        "signed_in": true,
+        "available_models": [
+          "model-a"
+        ]
+      }
+    ],
+    "active_sessions": [
+      {
+        "session_id": 42,
+        "agent_id": "agent-42"
+      }
+    ]
+  }
+}

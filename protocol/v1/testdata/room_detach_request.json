@@ -1,0 +1,8 @@
+{
+  "version": "v1",
+  "id": "room-2",
+  "kind": "room_detach_request",
+  "payload": {
+    "room": "atlas"
+  }
+}

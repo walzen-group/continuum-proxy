@@ -1,0 +1,198 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ inputs.release || false }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      base: ${{ steps.filter.outputs.base }}
+      docs_only: ${{ steps.filter.outputs.docs_only }}
+      go: ${{ steps.filter.outputs.go }}
+      image: ${{ steps.filter.outputs.image }}
+      workflow: ${{ steps.filter.outputs.workflow }}
+      recipe: ${{ steps.filter.outputs.recipe }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: filter
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          RELEASE: ${{ inputs.release }}
+        run: |
+          # Compare the PR merge tree with its base. A new branch has no before SHA.
+          if [[ "$RELEASE" == true ]] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            BEFORE=$(git hash-object -w -t tree /dev/null)
+          fi
+          git diff --no-renames --name-only -z "$BEFORE" HEAD > "$RUNNER_TEMP/paths"
+          docs_only=true go=false image=false workflow=false
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              .github/workflows/*|.github/actions/*) workflow=true ;;
+              *.nix|*.lock|nix/*|profile/*|profiles/*|wrappers/*|hooks/*|image/*|docker/*|Dockerfile*|Containerfile*|.dockerignore|scripts/setup-linux.sh)
+                image=true ;;
+              *.go|go.mod|go.sum) go=true ;;
+              *.md|docs/*|LICENSE*) continue ;;
+              protocol/*) go=true ;;
+              *) go=true ;;
+            esac
+            docs_only=false
+          done < "$RUNNER_TEMP/paths"
+          if [[ "$workflow" == true || "$RELEASE" == true ]]; then
+            go=true image=true docs_only=false
+          fi
+          recipe=false
+          if [[ -f flake.nix || -f Dockerfile || -f Containerfile ]]; then recipe=true; fi
+          {
+            echo "base=$BEFORE"
+            echo "docs_only=$docs_only"
+            echo "go=$go"
+            echo "image=$image"
+            echo "workflow=$workflow"
+            echo "recipe=$recipe"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  docs:
+    needs: changes
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check changed Markdown
+        env:
+          BASE: ${{ needs.changes.outputs.base }}
+        run: |
+          git diff --name-only --no-renames --diff-filter=AMT -z "$BASE" HEAD -- '*.md' |
+            xargs -0 -r -I '{}' printf './%s\0' '{}' |
+            xargs -0 -r npx --yes markdownlint-cli2@0.18.1
+
+  test:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.24.x'
+          cache: true
+          cache-dependency-path: go.sum
+      - run: go test -v ./...
+
+  build:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {goos: linux, goarch: amd64, runner: ubuntu-24.04}
+          - {goos: linux, goarch: arm64, runner: ubuntu-24.04-arm}
+          - {goos: darwin, goarch: arm64, runner: macos-15}
+          - {goos: darwin, goarch: amd64, runner: macos-15-intel}
+    runs-on: ${{ matrix.runner }}
+    env:
+      GOOS: ${{ matrix.goos }}
+      GOARCH: ${{ matrix.goarch }}
+      CGO_ENABLED: '0'
+      PLATFORM: ${{ matrix.goos }}-${{ matrix.goarch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: true
+          cache-dependency-path: go.sum
+      - name: Compile packages and archive commands
+        id: compile
+        shell: bash
+        run: |
+          if [[ ! -d cmd ]]; then
+            echo 'Protocol only. No commands to package yet.'
+            go build -trimpath ./...
+            exit 0
+          fi
+          mkdir bin
+          go build -trimpath -buildvcs=true -o bin/ ./...
+          ls bin/continuum*
+          if [[ -x bin/continuum-proxy ]]; then bin/continuum-proxy probe; fi
+          tar -czf "continuum-proxy-$PLATFORM.tar.gz" -C bin .
+          echo 'archive=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.compile.outputs.archive == 'true' && (inputs.release || (matrix.goos == 'linux' && matrix.goarch == 'amd64' && needs.changes.outputs.image == 'true'))
+        with:
+          name: platform-${{ env.PLATFORM }}
+          path: continuum-proxy-${{ env.PLATFORM }}.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+
+  image:
+    needs: [changes, test, build]
+    if: needs.changes.outputs.image == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - if: needs.changes.outputs.recipe != 'true'
+        run: echo 'No image recipe yet. Skipping Nix and Docker.'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.changes.outputs.recipe == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.changes.outputs.recipe == 'true'
+        with:
+          name: platform-linux-amd64
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        if: needs.changes.outputs.recipe == 'true'
+      - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        if: needs.changes.outputs.recipe == 'true'
+        with:
+          primary-key: proxy-profile-linux-amd64-${{ hashFiles('flake.nix', 'flake.lock', 'nix/**', 'profile/**', 'profiles/**', 'wrappers/**', 'hooks/**') }}
+      - name: Add the tested binaries to the pinned NixOS base
+        if: needs.changes.outputs.recipe == 'true'
+        env:
+          RELEASE: ${{ inputs.release }}
+        run: |
+          test -s flake.lock
+          nix build --no-update-lock-file .#proxy-profile -o profile-result
+          nix build --no-update-lock-file .#proxy-image -o image-result
+          docker import - proxy-base:local < image-result
+          mkdir bin
+          tar -xzf continuum-proxy-linux-amd64.tar.gz -C bin
+          recipe=Dockerfile
+          if [[ ! -f "$recipe" ]]; then recipe=Containerfile; fi
+          docker build -f "$recipe" --build-arg BASE_IMAGE=proxy-base:local -t "proxy:$GITHUB_SHA" bin
+          docker run --rm --entrypoint /usr/local/bin/continuum-proxy "proxy:$GITHUB_SHA" probe
+          if [[ "$RELEASE" == true ]]; then
+            docker save "proxy:$GITHUB_SHA" | gzip -1 > continuum-proxy-image-linux-amd64.tar.gz
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.release && needs.changes.outputs.recipe == 'true'
+        with:
+          name: platform-image
+          path: continuum-proxy-image-linux-amd64.tar.gz
+          if-no-files-found: error
+          compression-level: 0

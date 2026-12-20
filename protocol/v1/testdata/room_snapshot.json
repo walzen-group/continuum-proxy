@@ -1,0 +1,13 @@
+{
+  "version": "v1",
+  "id": "room-1",
+  "kind": "room_snapshot",
+  "payload": {
+    "room": "atlas",
+    "mode": "direct",
+    "files": {
+      "notes.md": "aGVsbG8K"
+    },
+    "read_only": true
+  }
+}

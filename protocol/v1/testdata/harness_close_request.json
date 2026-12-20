@@ -1,0 +1,10 @@
+{
+  "version": "v1",
+  "id": "h-close",
+  "kind": "harness_request",
+  "payload": {
+    "method": "close",
+    "agent_id": "agent-42",
+    "cwd": "state/seats/pool-1"
+  }
+}

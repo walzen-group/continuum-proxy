@@ -1,0 +1,14 @@
+{
+  "version": "v1",
+  "id": "h-list",
+  "kind": "harness_response",
+  "payload": {
+    "live": [
+      {
+        "id": "agent-42",
+        "title": "continuum-42",
+        "status": "idle"
+      }
+    ]
+  }
+}

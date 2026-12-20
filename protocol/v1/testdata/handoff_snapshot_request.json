@@ -1,0 +1,9 @@
+{
+  "version": "v1",
+  "id": "snapshot-1",
+  "kind": "handoff_snapshot_request",
+  "payload": {
+    "project": "Atlas",
+    "assignment_version": 3
+  }
+}

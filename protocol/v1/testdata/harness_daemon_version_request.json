@@ -1,0 +1,8 @@
+{
+  "version": "v1",
+  "id": "h-daemon_version",
+  "kind": "harness_request",
+  "payload": {
+    "method": "daemon_version"
+  }
+}

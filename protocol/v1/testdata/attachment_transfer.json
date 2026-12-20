@@ -1,0 +1,12 @@
+{
+  "version": "v1",
+  "id": "media-1",
+  "kind": "attachment_transfer",
+  "payload": {
+    "room": "atlas",
+    "name": "hello.txt",
+    "direction": "to_proxy",
+    "sha256": "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03",
+    "content_base64": "aGVsbG8K"
+  }
+}

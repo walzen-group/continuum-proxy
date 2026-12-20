@@ -1,0 +1,17 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"decision\":\"confirm\",\"current_version\":3,\"required_revision\":7}"
+      }
+    ],
+    "structuredContent": {
+      "decision": "confirm",
+      "current_version": 3,
+      "required_revision": 7
+    }
+  }
+}

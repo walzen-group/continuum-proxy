@@ -1,0 +1,24 @@
+{
+  "version": "v1",
+  "id": "review-1",
+  "kind": "review_probe_response",
+  "payload": {
+    "folder": "repos/atlas",
+    "root": "repos/atlas",
+    "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "parent": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "history": [
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ],
+    "uncommitted": [
+      " M notes.md"
+    ],
+    "diff": "+hello",
+    "patch": "@@ -0,0 +1 @@\n+hello\n",
+    "rules": "Run Go tests.",
+    "doc_lines": [
+      "hello"
+    ]
+  }
+}

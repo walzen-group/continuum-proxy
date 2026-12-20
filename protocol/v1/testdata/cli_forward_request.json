@@ -1,0 +1,16 @@
+{
+  "version": "v1",
+  "id": "cli-1",
+  "kind": "cli_forward_request",
+  "payload": {
+    "method": "GET",
+    "path": "/status",
+    "query": "",
+    "headers": {
+      "Accept": [
+        "text/plain"
+      ]
+    },
+    "body": ""
+  }
+}

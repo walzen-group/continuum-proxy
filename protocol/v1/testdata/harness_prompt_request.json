@@ -1,0 +1,11 @@
+{
+  "version": "v1",
+  "id": "h-prompt",
+  "kind": "harness_request",
+  "payload": {
+    "method": "prompt",
+    "agent_id": "agent-42",
+    "prompt": "Continue",
+    "delivery": "turn"
+  }
+}

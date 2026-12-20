@@ -1,0 +1,17 @@
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"accepted\":true,\"duplicate\":false,\"decision\":\"accepted\"}"
+      }
+    ],
+    "structuredContent": {
+      "accepted": true,
+      "duplicate": false,
+      "decision": "accepted"
+    }
+  }
+}

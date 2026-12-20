@@ -1,0 +1,34 @@
+{
+  "version": "v1",
+  "id": "h-start",
+  "kind": "harness_request",
+  "payload": {
+    "method": "start",
+    "session_id": 42,
+    "start": {
+      "title": "continuum-42",
+      "provider": "example",
+      "mode": "direct",
+      "model": "model-a",
+      "effort": "high",
+      "cwd": "state/seats/pool-1",
+      "workspace": "atlas",
+      "prompt": "Review the change.",
+      "system_prompt": "Report the result.",
+      "harness": "pi",
+      "role": "atlas-coder",
+      "project": "Atlas"
+    },
+    "seat": {
+      "files": {
+        "pi-system.md": "aGVsbG8K"
+      },
+      "skills": {
+        "skills/review/SKILL.md": "aGVsbG8K"
+      },
+      "reader_files": {
+        "reader.md": "aGVsbG8K"
+      }
+    }
+  }
+}

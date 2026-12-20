@@ -1,0 +1,16 @@
+{
+  "version": "v1",
+  "id": "update-1",
+  "kind": "probe_report",
+  "payload": {
+    "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "available_functions": [
+      "start"
+    ],
+    "missing_functions": [
+      "prompt"
+    ],
+    "rolled_back": true,
+    "error": "candidate probe failed"
+  }
+}

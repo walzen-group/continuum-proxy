@@ -1,0 +1,11 @@
+{
+  "version": "v1",
+  "id": "check-1",
+  "kind": "check_path_response",
+  "payload": {
+    "allowed": false,
+    "blocking_source": "proxy.toml",
+    "blocking_rule": "sandbox.read_paths",
+    "proposed_toml_edit": "read_paths = [\"/data/schema.json\"]"
+  }
+}

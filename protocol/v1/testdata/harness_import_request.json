@@ -1,0 +1,12 @@
+{
+  "version": "v1",
+  "id": "h-import",
+  "kind": "harness_request",
+  "payload": {
+    "method": "import",
+    "transcript": "state/sessions/42/transcript.jsonl",
+    "provider": "example",
+    "cwd": "state/seats/pool-1",
+    "title": "continuum-42"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "version": "v1",
+  "id": "h-compact",
+  "kind": "harness_request",
+  "payload": {
+    "method": "compact",
+    "agent_id": "agent-42"
+  }
+}

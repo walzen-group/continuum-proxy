@@ -1,0 +1,30 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "request_work",
+    "arguments": {
+      "machine_id": "birch",
+      "project": "Atlas",
+      "applied_revision": 7,
+      "capabilities": [
+        "git"
+      ],
+      "allowed_roles": [
+        "atlas-coder"
+      ],
+      "logins": [
+        {
+          "provider": "example",
+          "account_id": "acct-1",
+          "account_label": "Work",
+          "signed_in": true,
+          "available_models": [
+            "model-a"
+          ]
+        }
+      ]
+    }
+  }
+}

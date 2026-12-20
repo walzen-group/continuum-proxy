@@ -1,0 +1,8 @@
+{
+  "version": "v1",
+  "id": "h-list",
+  "kind": "harness_request",
+  "payload": {
+    "method": "list"
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "version": "v1",
+  "id": "snapshot-1",
+  "kind": "handoff_snapshot_response",
+  "payload": {
+    "project": "Atlas",
+    "assignment_version": 3,
+    "git_tip": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "eligible_files": {
+      "notes.md": {
+        "sha256": "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03",
+        "size": 6
+      }
+    },
+    "deleted_paths": [
+      "old.md"
+    ],
+    "git_base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "index_clean": true,
+    "file_contents": {
+      "notes.md": "aGVsbG8K"
+    }
+  }
+}
