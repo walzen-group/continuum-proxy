@@ -5,6 +5,10 @@ let
   # The runner has already created a sandbox. HOME is this session's seat,
   # even when the working directory is a separate project checkout.
   harness = name: package: writeShellScriptBin name ''
+    # The runner passes a minimal environment. Use the same shell and
+    # trust roots on native Linux and in the container, even inside bwrap.
+    export SHELL=${pkgs.bashInteractive}/bin/bash
+    export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
     export CONTINUUM_HOOKS=${hooks}
     program=${package}/bin/${name}
     name=${name}
