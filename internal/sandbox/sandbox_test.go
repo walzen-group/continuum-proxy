@@ -99,6 +99,9 @@ func TestSeatbeltProfileRestrictsUserReadsToRootAndSeparatesOSExceptions(t *test
 func TestChildCannotEscapeThroughLink(t *testing.T) {
 	if runtime.GOOS == "linux" {
 		if err := ProbeNamespaces(); err != nil {
+			if os.Getenv("CONTINUUM_REQUIRE_BWRAP") == "1" {
+				t.Fatal(err)
+			}
 			t.Skip(err)
 		}
 	} else if runtime.GOOS != "darwin" {
