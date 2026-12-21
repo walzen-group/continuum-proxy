@@ -103,8 +103,13 @@ jobs:
             go.sum
       - name: Install bubblewrap for the child-process containment test
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends bubblewrap
+          # Only Ubuntu supplies this dependency. An unrelated runner feed
+          # returned HTTP 403 during apt update and prevented the Go tests.
+          sources=/etc/apt/sources.list.d/ubuntu.sources
+          if [[ ! -s "$sources" ]]; then sources=/etc/apt/sources.list; fi
+          apt=(sudo apt-get -o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=-)
+          "${apt[@]}" update -qq
+          "${apt[@]}" install -y --no-install-recommends bubblewrap
           bwrap --version
           # Ubuntu 24.04 restricts unprivileged user namespaces. Grant
           # them to the packaged launcher, not to the runner as a whole.
