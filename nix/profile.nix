@@ -11,6 +11,10 @@ buildEnv {
     nix-ld glibc.out stdenv.cc.cc.lib zlib.out openssl.out alsa-lib.out curl.out
   ];
   postBuild = ''
+    # Fail the build before any consumer can cache a bundled client.
+    for client in agy claude pi vibe vibe-acp; do
+      test ! -e "$out/bin/$client"
+    done
     mkdir -p "$out/share/continuum-proxy"
     ln -s ${../hooks} "$out/share/continuum-proxy/hooks"
     ln -s ${pkgs.stdenv.cc.bintools.dynamicLinker} "$out/lib/continuum-ld.so"
