@@ -87,6 +87,8 @@ func fixture(t *testing.T, root string) (*harness.Manager, *atomic.Int32) {
 			fmt.Fprintf(w, `{"tag_name":"1.0.0","assets":[{"name":"agy_cli_linux_x64.tar.gz","browser_download_url":"%s/agy","digest":"sha256:%x"}]}`, base, sha256.Sum256(agy))
 		case p == "/repos/google-antigravity/antigravity-cli/releases/tags/2.0.0":
 			fmt.Fprintf(w, `{"tag_name":"2.0.0","assets":[{"name":"agy_cli_linux_x64.tar.gz","browser_download_url":"%s/bad","digest":"sha256:%x"}]}`, base, sha256.Sum256(bad))
+		case p == "/repos/google-antigravity/antigravity-cli/releases/tags/3.0.0":
+			fmt.Fprintf(w, `{"tag_name":"3.0.0","assets":[{"name":"agy_cli_linux_x64.tar.gz","browser_download_url":"%s/agy","digest":"sha256:%x"}]}`, base, sha256.Sum256([]byte("different archive")))
 		case p == "/repos/mistralai/mistral-vibe/releases/latest":
 			fmt.Fprintf(w, `{"tag_name":"v1.0.0","assets":[{"name":"vibe-acp-linux-x86_64-1.0.0.tar.gz","browser_download_url":"%s/vibe","digest":"sha256:%x"}]}`, base, sha256.Sum256(vibe))
 		case p == "/agy":
@@ -137,6 +139,18 @@ func TestManagerInstallAllHarnesses(t *testing.T) {
 	}
 	if _, err := m.Update(t.Context(), "agy", "2.0.0"); err == nil {
 		t.Fatal("accepted traversal in archive")
+	}
+}
+
+// Even a runnable archive must match the digest from the release API.
+func TestManagerRejectsMismatchedReleaseDigest(t *testing.T) {
+	root := t.TempDir()
+	m, _ := fixture(t, root)
+	if _, err := m.Install(t.Context(), "agy", "3.0.0"); err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch") {
+		t.Fatalf("expected a digest failure, got %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "harnesses/agy/current")); !os.IsNotExist(err) {
+		t.Fatal("published unverified client")
 	}
 }
 
