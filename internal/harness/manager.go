@@ -171,6 +171,9 @@ func (m *Manager) change(ctx context.Context, name, version string, reuse bool) 
 	if version == "" {
 		version = m.opts.Versions[name]
 	}
+	if prev.Version != "" && strings.TrimPrefix(version, "v") == prev.Version {
+		return prev, res, nil
+	}
 	src, err := m.resolveSource(ctx, name, version)
 	if err != nil {
 		return zero, res, fmt.Errorf("%s: %w", name, err)

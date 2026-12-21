@@ -157,6 +157,19 @@ func TestManagerEnsureOnDemandAndReuse(t *testing.T) {
 	}
 }
 
+// A pinned GitHub release can stay current even if the API is offline.
+func TestManagerUpdatePinnedVersionOffline(t *testing.T) {
+	m, calls := fixture(t, t.TempDir())
+	if _, err := m.Ensure(t.Context(), "vibe"); err != nil {
+		t.Fatal(err)
+	}
+	before := calls.Load()
+	result, err := m.Update(t.Context(), "vibe", "v1.0.0")
+	if err != nil || result.Changed || result.Version != "1.0.0" || calls.Load() != before {
+		t.Fatal(result, err, calls.Load())
+	}
+}
+
 // Neither a corrupt download nor a failed smoke check may replace current.
 func TestManagerUpdateAndRollbackOnFailure(t *testing.T) {
 	root := t.TempDir()
