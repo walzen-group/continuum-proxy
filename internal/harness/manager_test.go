@@ -32,6 +32,12 @@ func archive(t *testing.T, files ...string) []byte {
 	z := gzip.NewWriter(&buf)
 	a := tar.NewWriter(z)
 	for _, file := range files {
+		if path, target, link := strings.Cut(file, " -> "); link {
+			if err := a.WriteHeader(&tar.Header{Name: path, Typeflag: tar.TypeSymlink, Linkname: target}); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
 		if err := a.WriteHeader(&tar.Header{Name: file, Mode: 0755, Size: int64(len(script))}); err != nil {
 			t.Fatal(err)
 		}
@@ -52,7 +58,8 @@ func fixture(t *testing.T, root string) (*harness.Manager, *atomic.Int32) {
 	t.Helper()
 	calls := new(atomic.Int32)
 	agy := archive(t, "antigravity")
-	vibe := archive(t, "./vibe-acp", "./_internal/data")
+	vibe := archive(t, "./vibe-acp", "./_internal/Python -> Python.framework/Versions/3.12/Python",
+		"./_internal/Python.framework/Versions/3.12/Python")
 	bad := archive(t, "antigravity", "../escape")
 	var base string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -125,7 +132,7 @@ func TestManagerInstallAllHarnesses(t *testing.T) {
 			t.Fatalf("%s: %s %v", name, out, err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(root, "harnesses/vibe/current/libexec/vibe-acp/_internal/data")); err != nil {
+	if _, err := os.Stat(filepath.Join(root, "harnesses/vibe/current/libexec/vibe-acp/_internal/Python")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := m.Update(t.Context(), "agy", "2.0.0"); err == nil {

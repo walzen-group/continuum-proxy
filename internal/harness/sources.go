@@ -124,6 +124,9 @@ func (m *Manager) resolveSource(ctx context.Context, name, version string) (sour
 	}
 	for _, a := range release.Assets {
 		if a.Name == asset {
+			if a.Digest != "" && (!strings.HasPrefix(a.Digest, "sha256:") || len(a.Digest) != 71) {
+				return source{}, fmt.Errorf("invalid digest for %s", asset)
+			}
 			return source{actual, a.URL, strings.TrimPrefix(a.Digest, "sha256:")}, nil
 		}
 	}
@@ -195,6 +198,7 @@ func unpackClient(file io.Reader, stage, name string) error {
 	}
 	defer z.Close()
 	tr := tar.NewReader(z)
+	var links []tar.Header
 	remaining := int64(2 << 30)
 	for count := 0; ; count++ {
 		h, err := tr.Next()
@@ -212,6 +216,14 @@ func unpackClient(file io.Reader, stage, name string) error {
 			return fmt.Errorf("unsafe archive path %q", h.Name)
 		}
 		if h.Typeflag == tar.TypeDir {
+			continue
+		}
+		// The macOS Vibe bundle uses relative links within Python.framework.
+		// Never extract a regular file through a link. Reject absolute targets
+		// and every parent traversal, even within a chain of links.
+		if h.Typeflag == tar.TypeSymlink && name == "vibe" && strings.HasPrefix(filepath.Clean(h.Name), "_internal/") &&
+			filepath.IsLocal(h.Linkname) && !strings.Contains("/"+h.Linkname+"/", "/../") && !strings.Contains(h.Linkname, "\\") {
+			links = append(links, *h)
 			continue
 		}
 		if h.Typeflag != tar.TypeReg {
@@ -244,6 +256,12 @@ func unpackClient(file io.Reader, stage, name string) error {
 		}
 	}
 	if name == "vibe" {
+		for _, link := range links {
+			dest := filepath.Join(stage, "libexec", "vibe-acp", link.Name)
+			if err = os.Symlink(link.Linkname, dest); err != nil {
+				return err
+			}
+		}
 		for _, alias := range []string{"vibe", "vibe-acp"} {
 			if err = os.Symlink("../libexec/vibe-acp/vibe-acp", filepath.Join(stage, "bin", alias)); err != nil {
 				return err
