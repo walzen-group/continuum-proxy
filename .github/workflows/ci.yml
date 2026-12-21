@@ -267,6 +267,9 @@ jobs:
           path: ${{ runner.temp }}/base.tar.zst
           key: ${{ steps.base.outputs.cache-primary-key }}
       - name: Check offline startup and online harness installs on disposable volumes
+        env:
+          # Hosted runners share the unauthenticated GitHub API quota.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           mkdir bin
           tar -xzf continuum-proxy-linux-amd64.tar.gz -C bin

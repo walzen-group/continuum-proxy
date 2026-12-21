@@ -65,6 +65,15 @@ func fixture(t *testing.T, root string) (*harness.Manager, *atomic.Int32) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		p := r.URL.Path
+		// A release asset can be hosted elsewhere. Only API metadata
+		// requests may carry the operator's GitHub authorization.
+		want := ""
+		if strings.HasPrefix(p, "/repos/") {
+			want = "Bearer fixture"
+		}
+		if r.Header.Get("Authorization") != want {
+			t.Errorf("wrong authorization scope at %s", p)
+		}
 		switch {
 		case p == "/latest":
 			io.WriteString(w, "1.0.0")
@@ -103,7 +112,7 @@ func fixture(t *testing.T, root string) (*harness.Manager, *atomic.Int32) {
 	}))
 	t.Cleanup(server.Close)
 	base = server.URL
-	m, err := harness.NewManager(root, harness.ManagerOptions{OS: "linux", Arch: "amd64", ClaudeBaseURL: base, GitHubAPIBaseURL: base, NPMRegistryURL: base,
+	m, err := harness.NewManager(root, harness.ManagerOptions{OS: "linux", Arch: "amd64", ClaudeBaseURL: base, GitHubAPIBaseURL: base, GitHubToken: "fixture", NPMRegistryURL: base,
 		NPMInstall: func(_ context.Context, stage, spec string) error {
 			if spec != "@earendil-works/pi-coding-agent@1.0.0" {
 				return fmt.Errorf("wrong package: %s", spec)
