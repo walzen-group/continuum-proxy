@@ -30,5 +30,7 @@ grep -F "$root/blocked/.nix-profile/bin/bwrap namespace check failed" <<<"$outpu
 scripts/setup-linux.sh "$root/proxy"
 profile=$root/proxy/.nix-profile
 [[ $(readlink -f "$profile") == /nix/store/* ]]
-for client in pi vibe claude agy; do test -x "$profile/bin/$client"; done
+for client in pi vibe vibe-acp claude agy; do test ! -e "$profile/bin/$client"; done
+test -x "$profile/lib/continuum-ld.so"
+test -r "$profile/share/continuum-proxy/hooks/pi/continuum-hooks.ts"
 "$profile/bin/git" --version

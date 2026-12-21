@@ -12,7 +12,8 @@ import (
 func TestConfigRoundTripAndProjectCapabilities(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "proxy.toml")
-	cfg := Config{Root: root, MachineName: "Birch", DaemonURL: "https://main", MTLS: MTLS{"client", "key", "ca"},
+	enabled := false
+	cfg := Config{Harnesses: HarnessesConfig{AutoUpdate: &enabled, CheckIntervalHours: 72, Versions: map[string]string{"pi": "1.9.0"}}, Root: root, MachineName: "Birch", DaemonURL: "https://main", MTLS: MTLS{"client", "key", "ca"},
 		HarnessMode: "paseo", Sandbox: Sandbox{[]string{"/data"}, []string{"/build"}},
 		Projects: map[string]ProjectConfig{"atlas.repo": {[]string{"coder"}, []string{"git"}, "/repos/atlas", []string{"/schema"}, []string{"/out"}}},
 		Updater:  Updater{"walzen-group/continuum-proxy", 60}}
@@ -33,6 +34,9 @@ func TestConfigRoundTripAndProjectCapabilities(t *testing.T) {
 	got, err = Load(path)
 	if err != nil || got.Root != root || got.HarnessMode != "direct" {
 		t.Fatalf("%+v %v", got, err)
+	}
+	if got.Harnesses.AutoUpdate == nil || !*got.Harnesses.AutoUpdate || got.Harnesses.CheckIntervalHours != 24 {
+		t.Fatalf("harness defaults: %+v", got.Harnesses)
 	}
 	got.HarnessMode = "other"
 	if Save(path, got) == nil {

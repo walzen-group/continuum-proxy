@@ -11,6 +11,22 @@ import (
 	"github.com/walzen-group/continuum-proxy/internal/config"
 )
 
+// Agents can execute the installed client but cannot replace a future launch.
+func TestSandboxProtectsHarnessesDir(t *testing.T) {
+	p, _ := fixture(t)
+	dir := filepath.Join(p.Root, "harnesses")
+	target := filepath.Join(dir, "bin", "pi")
+	if !InspectDenial(p, nil, "read", target).Allowed {
+		t.Fatal("cannot read wrapper")
+	}
+	for _, path := range []string{dir, target} {
+		p.WritePaths = []string{path}
+		if _, err := compile(p); err == nil {
+			t.Fatalf("granted %s", path)
+		}
+	}
+}
+
 func fixture(t *testing.T) (Policy, string) {
 	t.Helper()
 	root := t.TempDir()

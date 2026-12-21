@@ -50,7 +50,7 @@ jobs:
           while IFS= read -r -d '' path; do
             case "$path" in
               .github/workflows/*|.github/actions/*) workflow=true ;;
-              *.nix|*.lock|nix/*|profile/*|profiles/*|wrappers/*|hooks/*|image/*|docker/*|Dockerfile*|Containerfile*|.dockerignore|scripts/setup-linux.sh|scripts/add-local-clients.sh)
+              *.nix|*.lock|nix/*|profile/*|profiles/*|wrappers/*|hooks/*|image/*|docker/*|Dockerfile*|Containerfile*|.dockerignore|scripts/setup-linux.sh)
                 image=true ;;
               *.go|go.mod|go.sum) go=true ;;
               *.md|docs/*|LICENSE*) continue ;;
@@ -170,6 +170,8 @@ jobs:
 
   image:
     needs: [changes, test, build]
+    env:
+      HARNESS_PATH: '/[a-z0-9]+-(agy|claude|pi|vibe|mistral-vibe)([-_.]|$)'
     if: needs.changes.outputs.image == 'true'
     runs-on: ubuntu-24.04
     steps:
@@ -203,8 +205,8 @@ jobs:
           fi
           nix build --no-update-lock-file .#proxy-profile -o profile-result
           nix path-info --recursive "$(readlink -e profile-result)" > "$RUNNER_TEMP/profile-paths"
-          if grep -E '/[a-z0-9]+-(agy|claude)([-_.]|$)' "$RUNNER_TEMP/profile-paths"; then
-            echo 'Refusing to cache a vendor client in the public profile' >&2
+          if grep -E "$HARNESS_PATH" "$RUNNER_TEMP/profile-paths"; then
+            echo 'Refusing to cache a harness in the public profile' >&2
             exit 1
           fi
           if [[ "$CACHED" != true ]]; then
@@ -236,8 +238,8 @@ jobs:
           fi
           docker run --rm --network none --entrypoint /sw/bin/bash proxy-base:local \
             -c 'printf "%s\n" /nix/store/*' > "$RUNNER_TEMP/base-paths"
-          if grep -E '/[a-z0-9]+-(agy|claude)([-_.]|$)' "$RUNNER_TEMP/base-paths"; then
-            echo 'Refusing to export a vendor client in the public image' >&2
+          if grep -E "$HARNESS_PATH" "$RUNNER_TEMP/base-paths"; then
+            echo 'Refusing to export a harness in the public image' >&2
             exit 1
           fi
           if [[ "$CACHED" != true ]]; then
@@ -248,7 +250,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/base.tar.zst
           key: ${{ steps.base.outputs.cache-primary-key }}
-      - name: Add the tested archive and check an empty volume offline
+      - name: Check offline startup and online harness installs on disposable volumes
         run: |
           mkdir bin
           tar -xzf continuum-proxy-linux-amd64.tar.gz -C bin
@@ -259,10 +261,7 @@ jobs:
           opts=(--cap-drop ALL --security-opt no-new-privileges --security-opt apparmor=proxy-smoke
                 --security-opt systempaths=unconfined
                 --security-opt "seccomp=$RUNNER_TEMP/proxy.json")
-          image/smoke.sh "proxy:$GITHUB_SHA" "$GITHUB_SHA" public "${opts[@]}"
-          scripts/add-local-clients.sh "proxy:$GITHUB_SHA" proxy-local:smoke
-          trap 'docker image rm proxy-local:smoke' EXIT
-          image/smoke.sh proxy-local:smoke "$GITHUB_SHA" local "${opts[@]}"
+          image/smoke.sh "proxy:$GITHUB_SHA" "$GITHUB_SHA" "${opts[@]}"
       - if: inputs.release
         run: docker save "proxy:$GITHUB_SHA" | gzip -1 > continuum-proxy-image-linux-amd64.tar.gz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

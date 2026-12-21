@@ -40,6 +40,8 @@ func ProbeFunctions() []string {
 		"handoff_snapshot",
 		"handoff_stage",
 		"harness",
+		"harness_install",
+		"harness_update",
 		"import",
 		"interactive",
 		"kept_folders",

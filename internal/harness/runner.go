@@ -33,6 +33,7 @@ type PaseoDriver interface {
 
 // Options configures a Runner.
 type Options struct {
+	Manager       *Manager
 	Config        *config.Config
 	Launcher      sandbox.Launcher
 	Paseo         PaseoDriver
@@ -65,6 +66,7 @@ type managedAgent struct {
 type Runner struct {
 	mu            sync.Mutex
 	cfg           *config.Config
+	manager       *Manager
 	launcher      sandbox.Launcher
 	paseo         PaseoDriver
 	bridgeURL     string
@@ -87,6 +89,15 @@ func New(opts Options) (*Runner, error) {
 	resolve := opts.ResolveProgram
 	if resolve == nil {
 		resolve = defaultResolveProgram
+		if opts.Manager == nil {
+			manager, err := NewManager(opts.Config.Root, ManagerOptions{Versions: opts.Config.Harnesses.Versions, GitHubToken: os.Getenv("GITHUB_TOKEN")})
+			if err != nil {
+				return nil, err
+			}
+			opts.Manager = manager
+		}
+	} else {
+		opts.Manager = nil
 	}
 	version := opts.DaemonVersion
 	if version == "" {
@@ -99,6 +110,7 @@ func New(opts Options) (*Runner, error) {
 		bridgeURL:     opts.BridgeURL,
 		daemonVersion: version,
 		resolve:       resolve,
+		manager:       opts.Manager,
 		live:          map[string]*managedAgent{},
 		stopped:       map[string]v1.StoppedAgent{},
 		kept:          map[string]bool{},
@@ -215,6 +227,12 @@ func (r *Runner) Start(ctx context.Context, req v1.HarnessRequest) (string, erro
 	program, args, err := r.resolve(req.Start, seatDir)
 	if err != nil {
 		return "", err
+	}
+	if r.manager != nil {
+		program, err = r.manager.Ensure(ctx, harnessName)
+		if err != nil {
+			return "", err
+		}
 	}
 	cmd, err := r.launcher.Command(ctx, policy, program, args)
 	if err != nil {
@@ -560,7 +578,7 @@ func (r *Runner) BuildPolicy(cfg *config.Config, project, workDir, seatDir strin
 	if _, err := os.Stat(secretPath); err == nil {
 		env = append(env, "CONTINUUM_SECRET_FILE="+secretPath)
 	}
-	policy.Env = env
+	policy.Env = append(env, RuntimeEnv(cfg.Root)...)
 	return policy
 }
 

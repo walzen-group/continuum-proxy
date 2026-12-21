@@ -17,7 +17,7 @@ profile=$root/.nix-profile
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 # build --out-link registers a GC root and switches the link on upgrades.
 nix --extra-experimental-features 'nix-command flakes' build \
-    --no-update-lock-file --out-link "$profile" .#proxy-local ||
+    --no-update-lock-file --out-link "$profile" .#proxy-profile ||
     die "cannot install $profile"
 
 git=$profile/bin/git

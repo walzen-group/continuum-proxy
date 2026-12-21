@@ -17,6 +17,7 @@ type Config struct {
 	MachineName string                   `toml:"machine_name"`
 	DaemonURL   string                   `toml:"daemon_url"`
 	MTLS        MTLS                     `toml:"mtls"`
+	Harnesses   HarnessesConfig          `toml:"harnesses"`
 	HarnessMode string                   `toml:"harness_mode"`
 	Sandbox     Sandbox                  `toml:"sandbox"`
 	Projects    map[string]ProjectConfig `toml:"projects"`
@@ -42,6 +43,12 @@ type ProjectConfig struct {
 	WritePaths   []string `toml:"write_paths"`
 }
 
+type HarnessesConfig struct {
+	AutoUpdate         *bool             `toml:"auto_update"`
+	CheckIntervalHours int               `toml:"check_interval_hours"`
+	Versions           map[string]string `toml:"versions"`
+}
+
 type Updater struct {
 	Repo                 string `toml:"repo"`
 	CheckIntervalSeconds int    `toml:"check_interval_seconds"`
@@ -63,6 +70,23 @@ func (c *Config) defaults(path string) error {
 	}
 	if c.HarnessMode != "direct" && c.HarnessMode != "paseo" {
 		return fmt.Errorf("unknown harness_mode %q: use direct or paseo", c.HarnessMode)
+	}
+	if c.Harnesses.AutoUpdate == nil {
+		enabled := true
+		c.Harnesses.AutoUpdate = &enabled
+	}
+	if c.Harnesses.CheckIntervalHours == 0 {
+		c.Harnesses.CheckIntervalHours = 24
+	}
+	if c.Harnesses.CheckIntervalHours < 0 || c.Harnesses.CheckIntervalHours > 720 {
+		return fmt.Errorf("check_interval_hours must be between 0 and 720")
+	}
+	for name := range c.Harnesses.Versions {
+		switch name {
+		case "claude", "agy", "pi", "vibe":
+		default:
+			return fmt.Errorf("unknown harness %q in harnesses.versions", name)
+		}
 	}
 	if c.Updater.CheckIntervalSeconds < 0 || c.Updater.CheckIntervalSeconds > 86400 {
 		return fmt.Errorf("check_interval_seconds must be between 0 and 86400")

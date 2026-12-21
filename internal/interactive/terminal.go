@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/walzen-group/continuum-proxy/internal/config"
+	clients "github.com/walzen-group/continuum-proxy/internal/harness"
 	"github.com/walzen-group/continuum-proxy/internal/sandbox"
 )
 
@@ -37,6 +38,7 @@ var (
 
 // Options configures an interactive terminal launch.
 type Options struct {
+	Manager    *clients.Manager
 	Config     *config.Config
 	Cwd        string
 	Harness    string
@@ -239,7 +241,7 @@ func Run(ctx context.Context, opts Options) (SessionInfo, error) {
 	if room != "" {
 		env = append(env, "CONTINUUM_ROOM="+room)
 	}
-	policy.Env = env
+	policy.Env = append(env, clients.RuntimeEnv(opts.Config.Root)...)
 
 	resolve := opts.ResolveProgram
 	if resolve == nil {
@@ -254,6 +256,19 @@ func Run(ctx context.Context, opts Options) (SessionInfo, error) {
 		return info, err
 	}
 
+	if opts.ResolveProgram == nil {
+		manager := opts.Manager
+		if manager == nil {
+			manager, err = clients.NewManager(opts.Config.Root, clients.ManagerOptions{Versions: opts.Config.Harnesses.Versions, GitHubToken: os.Getenv("GITHUB_TOKEN")})
+			if err != nil {
+				return info, err
+			}
+		}
+		program, err = manager.Ensure(ctx, harness)
+		if err != nil {
+			return info, err
+		}
+	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 

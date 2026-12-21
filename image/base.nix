@@ -26,6 +26,9 @@ base.overrideAttrs (old: {
     # permissions. Only the staging copy needs to accept the shell link.
     chmod u+w bin
     chmod 1777 tmp
+    loader=${if system == "aarch64-linux" then "lib/ld-linux-aarch64.so.1" else "lib64/ld-linux-x86-64.so.2"}
+    mkdir -p "$(dirname "$loader")"
+    ln -s ${profile}/bin/nix-ld "$loader"
     ln -s ${profile} run/current-system/sw
     ln -s ${profile}/bin/bash bin/sh
     ln -s ${profile}/bin/env usr/bin/env

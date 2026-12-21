@@ -3,6 +3,9 @@ FROM ${BASE_IMAGE}
 ENV CONTINUUM_ROOT=/var/lib/continuum-proxy \
     HOME=/var/lib/continuum-proxy \
     PATH=/usr/local/bin:/run/current-system/sw/bin:/usr/bin:/bin \
+    NIX_LD=/run/current-system/sw/lib/continuum-ld.so \
+    NIX_LD_LIBRARY_PATH=/run/current-system/sw/lib \
+    CONTINUUM_HOOKS=/run/current-system/sw/share/continuum-proxy/hooks \
     SSL_CERT_FILE=/etc/ssl/certs/ca-bundle.crt
 RUN ["/sw/bin/bash", "-euc", "mkdir -p /var/lib/continuum-proxy; chmod 700 /var/lib/continuum-proxy; chown 1000:1000 /var/lib/continuum-proxy"]
 WORKDIR /var/lib/continuum-proxy

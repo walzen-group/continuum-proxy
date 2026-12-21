@@ -36,7 +36,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: continuum-proxy <serve|connect|--interactive|check|probe> [flags]")
+		return errors.New("usage: continuum-proxy <serve|connect|--interactive|check|harness|probe> [flags]")
 	}
 	switch args[0] {
 	case "serve":
@@ -47,10 +47,12 @@ func run(args []string) error {
 		return runInteractive(args[1:])
 	case "check":
 		return runCheck(args[1:])
+	case "harness":
+		return runHarness(args[1:])
 	case "probe":
 		return runProbe(args[1:])
 	default:
-		return fmt.Errorf("unknown command %q (use serve, connect, --interactive, check, or probe)", args[0])
+		return fmt.Errorf("unknown command %q (use serve, connect, --interactive, check, harness, or probe)", args[0])
 	}
 }
 
@@ -226,7 +228,12 @@ func runServe(args []string) error {
 	}
 	projectSync := psync.NewProjectSyncer(cfg.Root, checkouts, nil, nil)
 	attachments := client.NewAttachmentStore(cfg.Root)
+	manager, err := newHarnessManager(cfg)
+	if err != nil {
+		return err
+	}
 	runner, err := harness.New(harness.Options{
+		Manager:       manager,
 		Config:        cfg,
 		DaemonVersion: v1.Version,
 	})
@@ -264,6 +271,10 @@ func runServe(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	if *cfg.Harnesses.AutoUpdate {
+		go updateHarnesses(ctx, manager, cfg.Harnesses.CheckIntervalHours)
+	}
 
 	agentByTask := map[string]string{}
 	var taskMu sync.Mutex

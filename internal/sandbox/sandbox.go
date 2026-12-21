@@ -192,7 +192,7 @@ func (r rules) protected(path string) bool {
 			return true
 		}
 	}
-	for _, name := range []string{"versions", "current", ".nix-profile"} {
+	for _, name := range []string{"versions", "current", ".nix-profile", "harnesses"} {
 		dir := filepath.Join(r.root, name)
 		if within(path, dir) || within(dir, path) {
 			return true
