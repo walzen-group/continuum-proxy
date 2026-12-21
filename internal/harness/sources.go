@@ -18,33 +18,28 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/net/html"
 )
 
-type source struct{ version, url, digest string }
+type source struct{ version, url, assetsURL string }
 
 var safeVersion = regexp.MustCompile(`^[0-9][0-9A-Za-z._+-]{0,79}$`)
 
 const piPackage = "@earendil-works/pi-coding-agent"
 
-func (m *Manager) get(ctx context.Context, url string, api bool) (io.ReadCloser, error) {
+func request(ctx context.Context, client *http.Client, url string, expected int) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
-	if api && m.opts.GitHubToken != "" {
-		req.Header.Set("Authorization", "Bearer "+m.opts.GitHubToken)
-	}
 	for attempt := 0; ; attempt++ {
-		resp, err := m.opts.HTTPClient.Do(req)
+		resp, err := client.Do(req)
 		if err != nil {
 			return nil, err
 		}
-		if resp.StatusCode == http.StatusOK {
-			return resp.Body, nil
-		}
-		if !api {
-			resp.Body.Close()
-			return nil, fmt.Errorf("GET %s: %s", url, resp.Status)
+		if resp.StatusCode == expected {
+			return resp, nil
 		}
 		var info struct{ Message string }
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&info)
@@ -64,8 +59,17 @@ func (m *Manager) get(ctx context.Context, url string, api bool) (io.ReadCloser,
 		return nil, fmt.Errorf("GET %s: %s: %.300q (Retry-After=%q X-RateLimit-Reset=%q)", url, resp.Status, info.Message, after, resp.Header.Get("X-RateLimit-Reset"))
 	}
 }
-func (m *Manager) metadata(ctx context.Context, url string, api bool, v any) error {
-	body, err := m.get(ctx, url, api)
+
+func (m *Manager) get(ctx context.Context, url string) (io.ReadCloser, error) {
+	resp, err := request(ctx, m.opts.HTTPClient, url, http.StatusOK)
+	if err != nil {
+		return nil, err
+	}
+	return resp.Body, nil
+}
+
+func (m *Manager) metadata(ctx context.Context, url string, v any) error {
+	body, err := m.get(ctx, url)
 	if err != nil {
 		return err
 	}
@@ -88,7 +92,7 @@ func (m *Manager) resolveSource(ctx context.Context, name, version string) (sour
 	if name == "claude" || name == "pi" {
 		if version == "" {
 			if name == "claude" {
-				body, err := m.get(ctx, opts.ClaudeBaseURL+"/latest", false)
+				body, err := m.get(ctx, opts.ClaudeBaseURL+"/latest")
 				if err != nil {
 					return source{}, err
 				}
@@ -100,7 +104,7 @@ func (m *Manager) resolveSource(ctx context.Context, name, version string) (sour
 				version = strings.TrimSpace(string(data))
 			} else {
 				var pkg struct{ Version string }
-				if err := m.metadata(ctx, opts.NPMRegistryURL+"/"+piPackage+"/latest", false, &pkg); err != nil {
+				if err := m.metadata(ctx, opts.NPMRegistryURL+"/"+piPackage+"/latest", &pkg); err != nil {
 					return source{}, err
 				}
 				version = pkg.Version
@@ -114,55 +118,125 @@ func (m *Manager) resolveSource(ctx context.Context, name, version string) (sour
 		}
 		return source{version: version, url: opts.ClaudeBaseURL + "/" + version}, nil
 	}
-	repo, tag := "google-antigravity/antigravity-cli", ""
+	repo, prefix := "google-antigravity/antigravity-cli", ""
 	if name == "vibe" {
-		repo, tag = "mistralai/mistral-vibe", "v"
+		repo, prefix = "mistralai/mistral-vibe", "v"
 	}
-	endpoint := "latest"
-	if version != "" {
-		endpoint = "tags/" + tag + version
-	}
-	var release struct {
-		Tag    string `json:"tag_name"`
-		Assets []struct {
-			Name, Digest string
-			URL          string `json:"browser_download_url"`
+	releases := strings.TrimRight(opts.GitHubBaseURL, "/") + "/" + repo + "/releases/"
+	if version == "" {
+		var err error
+		version, err = m.latestRelease(ctx, releases, prefix)
+		if err != nil {
+			return source{}, err
 		}
 	}
-	if err := m.metadata(ctx, opts.GitHubAPIBaseURL+"/repos/"+repo+"/releases/"+endpoint, true, &release); err != nil {
-		return source{}, err
-	}
-	actual := strings.TrimPrefix(release.Tag, "v")
-	if !safeVersion.MatchString(actual) || version != "" && actual != version {
-		return source{}, fmt.Errorf("unexpected release %q", release.Tag)
-	}
+	tag := prefix + version
 	platform := strings.Replace(opts.OS, "darwin", "mac", 1)
 	arch := strings.Replace(opts.Arch, "amd64", "x64", 1)
 	asset := "agy_cli_" + platform + "_" + arch + ".tar.gz"
 	if name == "vibe" {
 		arch = map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[opts.Arch]
-		asset = "vibe-acp-" + opts.OS + "-" + arch + "-" + actual + ".tar.gz"
+		asset = "vibe-acp-" + opts.OS + "-" + arch + "-" + version + ".tar.gz"
 	}
-	for _, a := range release.Assets {
-		if a.Name == asset {
-			if a.Digest != "" && (!strings.HasPrefix(a.Digest, "sha256:") || len(a.Digest) != 71) {
-				return source{}, fmt.Errorf("invalid digest for %s", asset)
+	return source{
+		version:   version,
+		url:       releases + "download/" + tag + "/" + asset,
+		assetsURL: releases + "expanded_assets/" + tag,
+	}, nil
+}
+
+// Read the public redirect without following it or changing the shared client.
+func (m *Manager) latestRelease(ctx context.Context, releases, prefix string) (string, error) {
+	client := *m.opts.HTTPClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := request(ctx, &client, releases+"latest", http.StatusFound)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	location, err := resp.Location()
+	if err != nil {
+		return "", fmt.Errorf("release redirect: %w", err)
+	}
+	version, ok := strings.CutPrefix(location.String(), releases+"tag/"+prefix)
+	if !ok || !safeVersion.MatchString(version) {
+		return "", fmt.Errorf("unexpected release redirect for %s", releases)
+	}
+	return version, nil
+}
+
+// GitHub shows the optional digest beside its link in the same list item.
+// Require the exact asset row even when it has no digest: a changed page
+// layout must not silently turn off verification for every release.
+func (m *Manager) releaseDigest(ctx context.Context, src source) (string, error) {
+	body, err := m.get(ctx, src.assetsURL)
+	if err != nil {
+		return "", err
+	}
+	defer body.Close()
+	href := strings.TrimPrefix(src.url, strings.TrimRight(m.opts.GitHubBaseURL, "/"))
+	z := html.NewTokenizer(io.LimitReader(body, 4<<20))
+	var matched bool
+	var digest string
+	record := func(value string) {
+		if !strings.HasPrefix(value, "sha256:") {
+			return
+		}
+		if digest != "" && !strings.EqualFold(digest, value) {
+			digest = "conflicting digests"
+			return
+		}
+		digest = value
+	}
+	for {
+		switch z.Next() {
+		case html.ErrorToken:
+			if err := z.Err(); err != io.EOF {
+				return "", err
 			}
-			return source{actual, a.URL, strings.TrimPrefix(a.Digest, "sha256:")}, nil
+			return "", fmt.Errorf("missing release asset %s", href)
+		case html.StartTagToken:
+			token := z.Token()
+			switch token.Data {
+			case "li":
+				matched, digest = false, ""
+			case "a", "clipboard-copy":
+				for _, attr := range token.Attr {
+					if token.Data == "a" && attr.Key == "href" && (attr.Val == href || attr.Val == src.url) {
+						matched = true
+					}
+					if token.Data == "clipboard-copy" && attr.Key == "value" {
+						record(attr.Val)
+					}
+				}
+			}
+		case html.TextToken:
+			record(strings.TrimSpace(string(z.Text())))
+		case html.EndTagToken:
+			if z.Token().Data == "li" && matched {
+				if digest == "" {
+					return "", nil
+				}
+				digest = strings.TrimPrefix(digest, "sha256:")
+				if _, err := hex.DecodeString(digest); err != nil || len(digest) != 64 {
+					return "", fmt.Errorf("invalid digest for %s", href)
+				}
+				return digest, nil
+			}
 		}
 	}
-	return source{}, fmt.Errorf("missing %s in release %s", asset, actual)
 }
 
 func (m *Manager) fetch(ctx context.Context, name string, src source, stage, tmp string) (string, error) {
 	if name == "pi" {
 		return m.npm(ctx, src, stage, tmp)
 	}
+	var expected string
 	if name == "claude" {
 		var manifest struct {
 			Platforms map[string]struct{ Binary, Checksum string }
 		}
-		if err := m.metadata(ctx, src.url+"/manifest.json", false, &manifest); err != nil {
+		if err := m.metadata(ctx, src.url+"/manifest.json", &manifest); err != nil {
 			return "", err
 		}
 		platform := m.opts.OS + "-" + strings.Replace(m.opts.Arch, "amd64", "x64", 1)
@@ -171,9 +245,15 @@ func (m *Manager) fetch(ctx context.Context, name string, src source, stage, tmp
 			return "", fmt.Errorf("invalid Claude manifest for %s", platform)
 		}
 		src.url += "/" + platform + "/" + entry.Binary
-		src.digest = entry.Checksum
+		expected = entry.Checksum
+	} else {
+		digest, err := m.releaseDigest(ctx, src)
+		if err != nil {
+			return "", err
+		}
+		expected = digest
 	}
-	body, err := m.get(ctx, src.url, false)
+	body, err := m.get(ctx, src.url)
 	if err != nil {
 		return "", err
 	}
@@ -194,7 +274,7 @@ func (m *Manager) fetch(ctx context.Context, name string, src source, stage, tmp
 		return "", fmt.Errorf("invalid download size %d", size)
 	}
 	digest := hex.EncodeToString(hash.Sum(nil))
-	if src.digest != "" && !strings.EqualFold(src.digest, digest) {
+	if expected != "" && !strings.EqualFold(expected, digest) {
 		return "", fmt.Errorf("SHA-256 mismatch for %s", src.url)
 	}
 	if name == "claude" {

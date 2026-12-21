@@ -20,7 +20,7 @@ import (
 )
 
 func newHarnessManager(cfg *config.Config) (*harness.Manager, error) {
-	return harness.NewManager(cfg.Root, harness.ManagerOptions{Versions: cfg.Harnesses.Versions, GitHubToken: os.Getenv("GITHUB_TOKEN")})
+	return harness.NewManager(cfg.Root, harness.ManagerOptions{Versions: cfg.Harnesses.Versions})
 }
 
 func runHarness(args []string) error {

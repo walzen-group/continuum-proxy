@@ -61,9 +61,7 @@ cleanup
 trap - EXIT
 
 echo 'Offline checks passed. Installing clients on a new throwaway volume.'
-# Only the installer uses the job's read-only GitHub API token. The
-# manager omits it from child environments, downloads and wrappers.
-docker run --rm -i --env GITHUB_TOKEN "$@" --entrypoint /sw/bin/bash "$image" -seu <<'ONLINE'
+docker run --rm -i "$@" --entrypoint /sw/bin/bash "$image" -seu <<'ONLINE'
 set -o pipefail
 mkdir work
 jq -n --arg root "$CONTINUUM_ROOT" '{root:$root, work_folder:($root+"/work")}' >sandbox.json

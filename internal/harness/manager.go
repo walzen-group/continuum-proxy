@@ -18,12 +18,12 @@ import (
 )
 
 type ManagerOptions struct {
-	HTTPClient                                      *http.Client
-	OS, Arch                                        string
-	ClaudeBaseURL, GitHubAPIBaseURL, NPMRegistryURL string
-	GitHubToken, HooksDir                           string
-	Versions                                        map[string]string
-	NPMInstall                                      func(ctx context.Context, stageDir, pkgSpec string) error
+	HTTPClient                                   *http.Client
+	OS, Arch                                     string
+	ClaudeBaseURL, GitHubBaseURL, NPMRegistryURL string
+	HooksDir                                     string
+	Versions                                     map[string]string
+	NPMInstall                                   func(ctx context.Context, stageDir, pkgSpec string) error
 }
 
 type InstalledHarness struct {
@@ -66,8 +66,8 @@ func NewManager(root string, opts ManagerOptions) (*Manager, error) {
 	if opts.ClaudeBaseURL == "" {
 		opts.ClaudeBaseURL = "https://downloads.claude.ai/claude-code-releases"
 	}
-	if opts.GitHubAPIBaseURL == "" {
-		opts.GitHubAPIBaseURL = "https://api.github.com"
+	if opts.GitHubBaseURL == "" {
+		opts.GitHubBaseURL = "https://github.com"
 	}
 	if opts.NPMRegistryURL == "" {
 		opts.NPMRegistryURL = "https://registry.npmjs.org"

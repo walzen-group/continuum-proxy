@@ -61,18 +61,22 @@ func fixture(t *testing.T, root string) (*harness.Manager, *atomic.Int32) {
 	vibe := archive(t, "./vibe-acp", "./_internal/Python -> Python.framework/Versions/3.12/Python",
 		"./_internal/Python.framework/Versions/3.12/Python")
 	bad := archive(t, "antigravity", "../escape")
-	var base string
+	t.Setenv("GITHUB_TOKEN", "must-not-be-sent")
+	const agyReleases = "/google-antigravity/antigravity-cli/releases/"
+	const vibeReleases = "/mistralai/mistral-vibe/releases/"
+	const agyAsset = "/agy_cli_linux_x64.tar.gz"
+	const vibeAsset = "/vibe-acp-linux-x86_64-1.0.0.tar.gz"
+	assets := func(w http.ResponseWriter, href string, data []byte) {
+		// A similar link and its digest must not supply the requested asset.
+		fmt.Fprintf(w, `<ul><li><a href="%s.sig">signature</a><span>sha256:%x</span></li>
+			<li><a href="%s" rel="nofollow">client</a><span>sha256:%x</span></li></ul>`,
+			href, sha256.Sum256(nil), href, sha256.Sum256(data))
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		p := r.URL.Path
-		// A release asset can be hosted elsewhere. Only API metadata
-		// requests may carry the operator's GitHub authorization.
-		want := ""
-		if strings.HasPrefix(p, "/repos/") {
-			want = "Bearer fixture"
-		}
-		if r.Header.Get("Authorization") != want {
-			t.Errorf("wrong authorization scope at %s", p)
+		if _, present := r.Header["Authorization"]; present {
+			t.Errorf("unexpected Authorization header at %s", p)
 		}
 		switch {
 		case p == "/latest":
@@ -92,27 +96,33 @@ func fixture(t *testing.T, root string) (*harness.Manager, *atomic.Int32) {
 			io.WriteString(w, script)
 		case p == "/@earendil-works/pi-coding-agent/latest":
 			io.WriteString(w, `{"version":"1.0.0"}`)
-		case p == "/repos/google-antigravity/antigravity-cli/releases/latest":
-			fmt.Fprintf(w, `{"tag_name":"1.0.0","assets":[{"name":"agy_cli_linux_x64.tar.gz","browser_download_url":"%s/agy","digest":"sha256:%x"}]}`, base, sha256.Sum256(agy))
-		case p == "/repos/google-antigravity/antigravity-cli/releases/tags/2.0.0":
-			fmt.Fprintf(w, `{"tag_name":"2.0.0","assets":[{"name":"agy_cli_linux_x64.tar.gz","browser_download_url":"%s/bad","digest":"sha256:%x"}]}`, base, sha256.Sum256(bad))
-		case p == "/repos/google-antigravity/antigravity-cli/releases/tags/3.0.0":
-			fmt.Fprintf(w, `{"tag_name":"3.0.0","assets":[{"name":"agy_cli_linux_x64.tar.gz","browser_download_url":"%s/agy","digest":"sha256:%x"}]}`, base, sha256.Sum256([]byte("different archive")))
-		case p == "/repos/mistralai/mistral-vibe/releases/latest":
-			fmt.Fprintf(w, `{"tag_name":"v1.0.0","assets":[{"name":"vibe-acp-linux-x86_64-1.0.0.tar.gz","browser_download_url":"%s/vibe","digest":"sha256:%x"}]}`, base, sha256.Sum256(vibe))
-		case p == "/agy":
+		case p == agyReleases+"latest":
+			http.Redirect(w, r, agyReleases+"tag/1.0.0", http.StatusFound)
+		case p == vibeReleases+"latest":
+			http.Redirect(w, r, "http://"+r.Host+vibeReleases+"tag/v1.0.0", http.StatusFound)
+		case p == agyReleases+"expanded_assets/1.0.0":
+			assets(w, agyReleases+"download/1.0.0"+agyAsset, agy)
+		case p == agyReleases+"expanded_assets/2.0.0":
+			assets(w, agyReleases+"download/2.0.0"+agyAsset, bad)
+		case p == agyReleases+"expanded_assets/3.0.0":
+			assets(w, agyReleases+"download/3.0.0"+agyAsset, []byte("different archive"))
+		case p == agyReleases+"expanded_assets/5.0.0":
+			fmt.Fprintf(w, `<li><a href="%s">client</a></li><li>sha256:%x</li>`, agyReleases+"download/5.0.0"+agyAsset, sha256.Sum256(nil))
+		case p == vibeReleases+"expanded_assets/v1.0.0":
+			assets(w, vibeReleases+"download/v1.0.0"+vibeAsset, vibe)
+		case p == agyReleases+"download/1.0.0"+agyAsset, p == agyReleases+"download/3.0.0"+agyAsset, p == agyReleases+"download/5.0.0"+agyAsset:
 			w.Write(agy)
-		case p == "/vibe":
+		case p == vibeReleases+"download/v1.0.0"+vibeAsset:
 			w.Write(vibe)
-		case p == "/bad":
+		case p == agyReleases+"download/2.0.0"+agyAsset:
 			w.Write(bad)
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	t.Cleanup(server.Close)
-	base = server.URL
-	m, err := harness.NewManager(root, harness.ManagerOptions{OS: "linux", Arch: "amd64", ClaudeBaseURL: base, GitHubAPIBaseURL: base, GitHubToken: "fixture", NPMRegistryURL: base,
+	base := server.URL
+	m, err := harness.NewManager(root, harness.ManagerOptions{OS: "linux", Arch: "amd64", ClaudeBaseURL: base, GitHubBaseURL: base, NPMRegistryURL: base,
 		NPMInstall: func(_ context.Context, stage, spec string) error {
 			if spec != "@earendil-works/pi-coding-agent@1.0.0" {
 				return fmt.Errorf("wrong package: %s", spec)
@@ -146,8 +156,16 @@ func TestManagerInstallAllHarnesses(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "harnesses/vibe/current/libexec/vibe-acp/_internal/Python")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Update(t.Context(), "agy", "2.0.0"); err == nil {
-		t.Fatal("accepted traversal in archive")
+	if _, err := m.Update(t.Context(), "agy", "2.0.0"); err == nil || !strings.Contains(err.Error(), "unsafe archive path") {
+		t.Fatalf("expected traversal rejection, got %v", err)
+	}
+}
+
+// A release without a checksum must not inherit the next row's digest.
+func TestManagerOptionalReleaseDigest(t *testing.T) {
+	m, calls := fixture(t, t.TempDir())
+	if _, err := m.Install(t.Context(), "agy", "5.0.0"); err != nil || calls.Load() != 2 {
+		t.Fatalf("pinned install: requests=%d err=%v", calls.Load(), err)
 	}
 }
 
@@ -159,7 +177,7 @@ func TestManagerReportsGitHubQuota(t *testing.T) {
 		io.WriteString(w, `{"message":"API rate limit exceeded"}`)
 	}))
 	defer server.Close()
-	m, err := harness.NewManager(t.TempDir(), harness.ManagerOptions{GitHubAPIBaseURL: server.URL})
+	m, err := harness.NewManager(t.TempDir(), harness.ManagerOptions{GitHubBaseURL: server.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +187,25 @@ func TestManagerReportsGitHubQuota(t *testing.T) {
 	}
 }
 
-// Even a runnable archive must match the digest from the release API.
+// A redirect outside the selected repository must never choose the version.
+func TestManagerRejectsUnrelatedReleaseRedirect(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/mistralai/mistral-vibe/releases/latest" {
+			t.Errorf("unexpected follow-up request: %s", r.URL.Path)
+		}
+		http.Redirect(w, r, "/another/repo/releases/tag/v1.0.0", http.StatusFound)
+	}))
+	defer server.Close()
+	m, err := harness.NewManager(t.TempDir(), harness.ManagerOptions{GitHubBaseURL: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Ensure(t.Context(), "vibe"); err == nil || !strings.Contains(err.Error(), "redirect") {
+		t.Fatalf("expected an invalid redirect, got %v", err)
+	}
+}
+
+// Even a runnable archive must match the digest in its own release row.
 func TestManagerRejectsMismatchedReleaseDigest(t *testing.T) {
 	root := t.TempDir()
 	m, _ := fixture(t, root)
@@ -178,6 +214,15 @@ func TestManagerRejectsMismatchedReleaseDigest(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(root, "harnesses/agy/current")); !os.IsNotExist(err) {
 		t.Fatal("published unverified client")
+	}
+	if _, err := m.Ensure(t.Context(), "agy"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Update(t.Context(), "agy", "3.0.0"); err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch") {
+		t.Fatalf("expected a digest failure on update, got %v", err)
+	}
+	if target, err := os.Readlink(filepath.Join(root, "harnesses/agy/current")); err != nil || target != "versions/1.0.0" {
+		t.Fatal(target, err)
 	}
 }
 
@@ -198,7 +243,7 @@ func TestManagerEnsureOnDemandAndReuse(t *testing.T) {
 	}
 }
 
-// A pinned GitHub release can stay current even if the API is offline.
+// A pinned GitHub release can stay current even if GitHub is offline.
 func TestManagerUpdatePinnedVersionOffline(t *testing.T) {
 	m, calls := fixture(t, t.TempDir())
 	if _, err := m.Ensure(t.Context(), "vibe"); err != nil {

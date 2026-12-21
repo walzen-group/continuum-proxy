@@ -259,7 +259,7 @@ func Run(ctx context.Context, opts Options) (SessionInfo, error) {
 	if opts.ResolveProgram == nil {
 		manager := opts.Manager
 		if manager == nil {
-			manager, err = clients.NewManager(opts.Config.Root, clients.ManagerOptions{Versions: opts.Config.Harnesses.Versions, GitHubToken: os.Getenv("GITHUB_TOKEN")})
+			manager, err = clients.NewManager(opts.Config.Root, clients.ManagerOptions{Versions: opts.Config.Harnesses.Versions})
 			if err != nil {
 				return info, err
 			}

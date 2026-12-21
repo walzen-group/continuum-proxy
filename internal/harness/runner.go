@@ -90,7 +90,7 @@ func New(opts Options) (*Runner, error) {
 	if resolve == nil {
 		resolve = defaultResolveProgram
 		if opts.Manager == nil {
-			manager, err := NewManager(opts.Config.Root, ManagerOptions{Versions: opts.Config.Harnesses.Versions, GitHubToken: os.Getenv("GITHUB_TOKEN")})
+			manager, err := NewManager(opts.Config.Root, ManagerOptions{Versions: opts.Config.Harnesses.Versions})
 			if err != nil {
 				return nil, err
 			}
