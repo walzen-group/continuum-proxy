@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -33,15 +34,35 @@ func (m *Manager) get(ctx context.Context, url string, api bool) (io.ReadCloser,
 	if api && m.opts.GitHubToken != "" {
 		req.Header.Set("Authorization", "Bearer "+m.opts.GitHubToken)
 	}
-	resp, err := m.opts.HTTPClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
+	for attempt := 0; ; attempt++ {
+		resp, err := m.opts.HTTPClient.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode == http.StatusOK {
+			return resp.Body, nil
+		}
+		if !api {
+			resp.Body.Close()
+			return nil, fmt.Errorf("GET %s: %s", url, resp.Status)
+		}
+		var info struct{ Message string }
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&info)
 		resp.Body.Close()
-		return nil, fmt.Errorf("GET %s: %s", url, resp.Status)
+		// Only retry when GitHub explicitly asks us to, and never wait
+		// on a long quota reset while an interactive launch is pending.
+		after := resp.Header.Get("Retry-After")
+		seconds, _ := strconv.Atoi(after)
+		if attempt == 0 && seconds > 0 && seconds <= 60 && (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests) {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Duration(seconds) * time.Second):
+				continue
+			}
+		}
+		return nil, fmt.Errorf("GET %s: %s: %.300q (Retry-After=%q X-RateLimit-Reset=%q)", url, resp.Status, info.Message, after, resp.Header.Get("X-RateLimit-Reset"))
 	}
-	return resp.Body, nil
 }
 func (m *Manager) metadata(ctx context.Context, url string, api bool, v any) error {
 	body, err := m.get(ctx, url, api)

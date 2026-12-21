@@ -151,6 +151,24 @@ func TestManagerInstallAllHarnesses(t *testing.T) {
 	}
 }
 
+// A failed metadata request must tell an operator when GitHub permits a retry.
+func TestManagerReportsGitHubQuota(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "3600")
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, `{"message":"API rate limit exceeded"}`)
+	}))
+	defer server.Close()
+	m, err := harness.NewManager(t.TempDir(), harness.ManagerOptions{GitHubAPIBaseURL: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = m.Ensure(t.Context(), "agy")
+	if err == nil || !strings.Contains(err.Error(), "API rate limit exceeded") || !strings.Contains(err.Error(), "3600") {
+		t.Fatal(err)
+	}
+}
+
 // Even a runnable archive must match the digest from the release API.
 func TestManagerRejectsMismatchedReleaseDigest(t *testing.T) {
 	root := t.TempDir()
