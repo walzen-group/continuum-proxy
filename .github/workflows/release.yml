@@ -62,14 +62,21 @@ jobs:
           cd published
           cmp SHA256SUMS ../dist/SHA256SUMS
           sha256sum -c SHA256SUMS
-          tar -xzf continuum-proxy-linux-amd64.tar.gz
+          for platform in {linux,darwin}-{amd64,arm64}; do
+            mkdir "$platform"
+            tar -xzf "continuum-proxy-$platform.tar.gz" -C "$platform"
+            for cmd in continuum continuum-proxy continuum-sandbox continuum-proxy-supervisor; do
+              echo "$platform/$cmd"
+              go version -m "$platform/$cmd" | grep -F "vcs.revision=$GITHUB_SHA"
+            done
+          done
           docker load -i continuum-proxy-image-linux-amd64.tar.gz
-          ./continuum-proxy probe | tee /dev/stderr | jq -e --arg sha "$GITHUB_SHA" '.commit == $sha'
+          ./linux-amd64/continuum-proxy probe | tee /dev/stderr | jq -e --arg sha "$GITHUB_SHA" '.commit == $sha'
           docker run --rm --network none --entrypoint /usr/local/bin/continuum-proxy "proxy:$GITHUB_SHA" probe |
             tee /dev/stderr | jq -e --arg sha "$GITHUB_SHA" '.commit == $sha'
           container=$(docker create "proxy:$GITHUB_SHA")
           trap 'docker rm -v "$container"' EXIT
           for cmd in continuum continuum-proxy continuum-sandbox continuum-proxy-supervisor; do
             docker cp "$container:/usr/local/bin/$cmd" "image-$cmd"
-            cmp "$cmd" "image-$cmd"
+            cmp "linux-amd64/$cmd" "image-$cmd"
           done

@@ -37,8 +37,12 @@ jobs:
           BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
           RELEASE: ${{ inputs.release }}
         run: |
-          # Compare the PR merge tree with its base. A new branch has no before SHA.
-          if [[ "$RELEASE" == true ]] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+          # A new branch push has no before SHA. Compare it with its fork
+          # point so a Go-only first push does not rebuild the image.
+          if [[ "$RELEASE" != true && "$BEFORE" =~ ^0+$ && "$GITHUB_REF" != refs/heads/main ]]; then
+            BEFORE=$(git merge-base HEAD origin/main || true)
+          fi
+          if [[ "$RELEASE" == true || -z "$BEFORE" ]] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
             BEFORE=$(git hash-object -w -t tree /dev/null)
           fi
           git diff --no-renames --name-only -z "$BEFORE" HEAD > "$RUNNER_TEMP/paths"
@@ -149,6 +153,7 @@ jobs:
           go build -trimpath -buildvcs=true -o bin/ ./cmd/...
           for cmd in continuum continuum-proxy continuum-sandbox continuum-proxy-supervisor; do
             test -x "bin/$cmd"
+            go version -m "bin/$cmd" | grep -F "vcs.revision=$GITHUB_SHA"
           done
           report=$(bin/continuum-proxy probe)
           echo "$report"
