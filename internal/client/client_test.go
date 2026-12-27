@@ -31,7 +31,7 @@ import (
 	"github.com/walzen-group/continuum-proxy/internal/config"
 	"github.com/walzen-group/continuum-proxy/internal/pairing"
 	"github.com/walzen-group/continuum-proxy/internal/sandbox"
-	v1 "github.com/walzen-group/continuum-proxy/protocol/v1"
+	v1 "github.com/walzen-group/continuum-proxy/legacy/v1"
 )
 
 func makeMTLSCerts(t *testing.T, machineID string) (serverTLS, clientTLS *tls.Config, caPEM, clientCertPEM, clientKeyPEM []byte) {

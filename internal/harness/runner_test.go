@@ -12,7 +12,7 @@ import (
 
 	"github.com/walzen-group/continuum-proxy/internal/config"
 	"github.com/walzen-group/continuum-proxy/internal/sandbox"
-	v1 "github.com/walzen-group/continuum-proxy/protocol/v1"
+	v1 "github.com/walzen-group/continuum-proxy/legacy/v1"
 )
 
 type stubLauncher struct {
