@@ -1,79 +1,127 @@
-// Command continuum-proxy-supervisor runs the paired proxy, including on
-// a fresh volume where the first binary is on the image's PATH.
-// While unpaired it checks proxy.toml every 5 seconds. Linux amd64 startup,
-// namespace check, one idle check and shutdown: 8.7 ms CPU, 13.3 MiB peak RSS.
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
 	"syscall"
 	"time"
 
-	"github.com/walzen-group/continuum-proxy/internal/config"
-	"github.com/walzen-group/continuum-proxy/internal/sandbox"
-	"github.com/walzen-group/continuum-proxy/internal/supervisor"
+	"github.com/walzen-group/continuum-proxy/internal/harnesses"
+	"github.com/walzen-group/continuum-proxy/protocol"
 )
 
 func main() {
-	mode := flag.String("mode", "proxy", "supervisor mode (proxy)")
-	root := flag.String("root", os.Getenv("CONTINUUM_ROOT"), "absolute proxy root")
+	root := flag.String("root", os.Getenv("CONTINUUM_PROXY_ROOT"), "proxy state root")
+	bin := flag.String("binary", "continuum-proxy", "fallback proxy binary")
+	poll := flag.Duration("poll", time.Minute, "approved update interval")
 	flag.Parse()
-	if *mode != "proxy" {
-		log.Fatalf("unsupported supervisor mode %q", *mode)
+	if *root == "" || *poll <= 0 {
+		log.Fatal("provide --root and positive --poll")
 	}
-	if !filepath.IsAbs(*root) {
-		log.Fatal("set --root or CONTINUUM_ROOT to an absolute directory")
-	}
-	if err := os.MkdirAll(*root, 0700); err != nil {
-		log.Fatal(err)
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if runtime.GOOS == "linux" {
-		if err := sandbox.New().Check(); err != nil {
-			log.Fatal(err)
-		}
-	}
-	cfg, err := pairedConfig(ctx, filepath.Join(*root, "proxy.toml"))
-	if errors.Is(err, context.Canceled) {
-		return
-	}
-	if err != nil {
-		log.Fatal(err)
-	}
-	updater := cfg.Updater
-	u := supervisor.Updater{Root: *root, Repo: updater.Repo}
-	if err := u.Serve(ctx, time.Duration(updater.CheckIntervalSeconds)*time.Second); err != nil {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	if err := Supervise(ctx, *root, *bin, *poll); err != nil {
 		log.Fatal(err)
 	}
 }
 
-// A new volume has no settings until connect writes them. Do not spawn
-// and crash a serve process on every restart interval while unpaired.
-func pairedConfig(ctx context.Context, path string) (*config.Config, error) {
-	cfg, err := config.Load(path)
-	if !errors.Is(err, os.ErrNotExist) {
-		return cfg, err
+func Update(ctx context.Context, root string) (string, error) {
+	path := filepath.Join(root, "update.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
 	}
-	log.Printf("waiting for pairing: run continuum-proxy connect to create %s", path)
-	tick := time.NewTicker(5 * time.Second)
-	defer tick.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-tick.C:
-			cfg, err = config.Load(path)
-			if !errors.Is(err, os.ErrNotExist) {
-				return cfg, err
+	var u protocol.UpdateAvailable
+	if err := json.Unmarshal(data, &u); err != nil {
+		return "", err
+	}
+	dest, err := harnesses.Install(ctx, root, "continuum-proxy", harnesses.Source{URL: u.ReleaseURL, SHA256: u.SHA256}, func(ctx context.Context, candidate string) error {
+		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		data, err := exec.CommandContext(ctx, candidate, "probe", "--root", root).Output()
+		if err != nil {
+			return err
+		}
+		var report protocol.ProbeReport
+		if err := json.Unmarshal(data, &report); err != nil {
+			return err
+		}
+		if report.Version != u.Version || u.Version == "" || len(report.Checks) == 0 || report.Error != "" {
+			return errors.New("unhealthy or wrong version")
+		}
+		for name, ok := range report.Checks {
+			if !ok {
+				return fmt.Errorf("failed probe: %s", name)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return dest, os.Remove(path)
+}
+
+func Supervise(ctx context.Context, root, bin string, poll time.Duration) error {
+	path := filepath.Join(root, "bin", "continuum-proxy")
+	if runtime.GOOS == "windows" {
+		path += ".exe"
+	}
+	if _, err := os.Stat(path); err == nil {
+		bin = path
+	}
+	ticks := time.NewTicker(poll)
+	defer ticks.Stop()
+	for ctx.Err() == nil {
+		child, cancel := context.WithCancel(ctx)
+		cmd := exec.CommandContext(child, bin, "serve", "--root", root)
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		if runtime.GOOS != "windows" {
+			cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+			cmd.WaitDelay = 5 * time.Second
+		}
+		done := make(chan error, 1)
+		go func() { done <- cmd.Run() }()
+	loop:
+		for {
+			select {
+			case <-ctx.Done():
+				cancel()
+				<-done
+				return nil
+			case err := <-done:
+				cancel()
+				log.Printf("proxy exited: %v; restarting", err)
+				select {
+				case <-time.After(2 * time.Second):
+				case <-ctx.Done():
+					return nil
+				}
+				break loop
+			case <-ticks.C:
+				next, err := Update(ctx, root)
+				if err != nil {
+					if !os.IsNotExist(err) {
+						log.Printf("update retained current binary: %v", err)
+					}
+					continue
+				}
+				bin = next
+				cancel()
+				<-done
+				break loop
 			}
 		}
 	}
+	return nil
 }

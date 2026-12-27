@@ -1,18 +1,24 @@
-ARG BASE_IMAGE=proxy-base:local
-FROM ${BASE_IMAGE}
-ENV CONTINUUM_ROOT=/var/lib/continuum-proxy \
-    HOME=/var/lib/continuum-proxy \
-    PATH=/usr/local/bin:/run/current-system/sw/bin:/usr/bin:/bin \
-    NIX_LD=/run/current-system/sw/lib/continuum-ld.so \
-    NIX_LD_LIBRARY_PATH=/run/current-system/sw/lib \
-    CONTINUUM_HOOKS=/run/current-system/sw/share/continuum-proxy/hooks \
-    SSL_CERT_FILE=/etc/ssl/certs/ca-bundle.crt
-RUN ["/sw/bin/bash", "-euc", "mkdir -p /var/lib/continuum-proxy; chmod 700 /var/lib/continuum-proxy; chown 1000:1000 /var/lib/continuum-proxy"]
+FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY protocol ./protocol
+RUN go mod download
+COPY internal ./internal
+COPY cmd ./cmd
+ARG TARGETARCH
+ARG VERSION=dev
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w -X main.version=$VERSION" -o /out/ ./cmd/...
+
+FROM node:24-bookworm-slim
+ARG PASEO_VERSION=0.22.4
+RUN apt-get update && apt-get install -y --no-install-recommends tini bubblewrap ca-certificates git openssh-client python3 build-essential && rm -rf /var/lib/apt/lists/* \
+    && timeout 300s npm install -g "@getpaseo/cli@$PASEO_VERSION" && timeout 20s paseo --version \
+    && mkdir -p /var/lib/continuum-proxy && chown node:node /var/lib/continuum-proxy
+COPY --from=build /out/ /usr/local/bin/
+ENV CONTINUUM_PROXY_ROOT=/var/lib/continuum-proxy
+ENV PATH=/var/lib/continuum-proxy/bin:$PATH
+USER node
 WORKDIR /var/lib/continuum-proxy
-VOLUME /var/lib/continuum-proxy
-# The context is the unpacked, tested linux-amd64 archive.
-COPY continuum-proxy continuum-proxy-supervisor continuum-sandbox continuum /usr/local/bin/
-# The agent sandbox mounts /usr/bin but not the supervisor's directory.
-RUN ["/sw/bin/cp", "/usr/local/bin/continuum", "/usr/bin/continuum"]
-USER 1000:1000
-ENTRYPOINT ["tini", "--", "continuum-proxy-supervisor", "--mode", "proxy", "--root", "/var/lib/continuum-proxy"]
+VOLUME ["/var/lib/continuum-proxy"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/continuum-proxy-supervisor"]
+CMD ["--binary", "/usr/local/bin/continuum-proxy"]

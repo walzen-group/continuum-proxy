@@ -1,33 +1,77 @@
-package main
+package main_test
 
 import (
 	"context"
-	"errors"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
+	"time"
+
+	supervisor "github.com/walzen-group/continuum-proxy/cmd/continuum-proxy-supervisor"
+	"github.com/walzen-group/continuum-proxy/protocol"
 )
 
-// Only a missing config means the volume is waiting for first pairing.
-// An invalid config must stop startup, even if shutdown is also pending.
-func TestFirstPairingWaitsOnlyForMissingConfig(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "proxy.toml")
-	ctx, stop := context.WithCancel(t.Context())
-	stop()
-	if _, err := pairedConfig(ctx, path); !errors.Is(err, context.Canceled) {
-		t.Fatalf("stopping on a fresh volume: %v", err)
+func TestSupervisor_ProbeRollback(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell payload")
 	}
-	if err := os.WriteFile(path, []byte("harness_mode = 'unknown'\n"), 0600); err != nil {
+	root := t.TempDir()
+	script := `#!/bin/sh
+[ "$1" = probe ] || exit 2
+echo '{"version":"v1","checks":{"sandbox":true}}'`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, script) }))
+	defer srv.Close()
+	var old string
+	for _, v := range []string{"v1", "v2"} {
+		u := protocol.UpdateAvailable{Version: v, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(script))), ReleaseURL: srv.URL}
+		data, _ := json.Marshal(u)
+		if e := os.WriteFile(filepath.Join(root, "update.json"), data, 0600); e != nil {
+			t.Fatal(e)
+		}
+		_, err := supervisor.Update(t.Context(), root)
+		if (err == nil) != (v == "v1") {
+			t.Fatal(v, err)
+		}
+		link, e := os.Readlink(filepath.Join(root, "bin", "continuum-proxy"))
+		if e != nil || old != "" && old != link {
+			t.Fatal(old, link, e)
+		}
+		old = link
+	}
+}
+
+func TestSupervisor_CrashRestart(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell payload")
+	}
+	root := t.TempDir()
+	bin := filepath.Join(root, "test")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho crash >> \"$3/count\"\nexit 1\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pairedConfig(ctx, path); err == nil || errors.Is(err, context.Canceled) {
-		t.Fatalf("invalid settings mistaken for a fresh volume: %v", err)
-	}
-	if err := os.WriteFile(path, []byte("machine_name = 'Birch'\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := pairedConfig(t.Context(), path)
-	if err != nil || cfg.MachineName != "Birch" {
-		t.Fatalf("existing pairing: %+v, %v", cfg, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- supervisor.Supervise(ctx, root, bin, time.Minute) }()
+	for {
+		select {
+		case e := <-done:
+			t.Fatal(e)
+		case <-time.After(50 * time.Millisecond):
+			data, _ := os.ReadFile(filepath.Join(root, "count"))
+			if string(data) == "crash\ncrash\n" {
+				cancel()
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+		}
 	}
 }

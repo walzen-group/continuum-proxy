@@ -1,9 +1,0 @@
-{
-  "version": "v1",
-  "id": "transcript-1",
-  "kind": "transcript_response",
-  "payload": {
-    "content": "aGVsbG8K",
-    "offset": 6
-  }
-}

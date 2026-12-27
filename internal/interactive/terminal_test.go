@@ -1,153 +1,75 @@
-package interactive
+package interactive_test
 
 import (
-	"bytes"
-	"context"
-	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
-	"strings"
 	"testing"
-	"time"
 
-	"github.com/walzen-group/continuum-proxy/internal/config"
-	"github.com/walzen-group/continuum-proxy/internal/sandbox"
+	"github.com/walzen-group/continuum-proxy/internal/buffer"
+	"github.com/walzen-group/continuum-proxy/internal/harnesses"
+	"github.com/walzen-group/continuum-proxy/internal/interactive"
+	"github.com/walzen-group/continuum-proxy/internal/session"
+	"github.com/walzen-group/continuum-proxy/protocol"
 )
 
-type fakeLauncher struct {
-	lastPolicy sandbox.Policy
-	err        error
-}
-
-func (f *fakeLauncher) Check() error { return f.err }
-func (f *fakeLauncher) Command(ctx context.Context, p sandbox.Policy, program string, args []string) (*exec.Cmd, error) {
-	if f.err != nil {
-		return nil, f.err
-	}
-	f.lastPolicy = p
-	cmd := exec.CommandContext(ctx, program, args...)
-	cmd.Env = p.Env
-	cmd.Dir = p.WorkFolder
-	return cmd, nil
-}
-
-func TestInteractiveModeRestrictsProjectModeToCheckout(t *testing.T) {
+func TestTerminal_NativePlan(t *testing.T) {
 	root := t.TempDir()
-	checkout := filepath.Join(t.TempDir(), "atlas")
-	subDir := filepath.Join(checkout, "src")
-	sibling := checkout + "-other"
-	outside := t.TempDir()
-	for _, dir := range []string{subDir, sibling} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
+	bin, e := os.Executable()
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, err := (interactive.Options{Harness: "pi", Room: "r", Project: "p"}).Register(); err == nil {
+		t.Fatal("two scopes")
+	}
+	for _, name := range harnesses.Names {
+		o := interactive.Options{Harness: name, Project: "p"}
+		event, e := o.Register()
+		if e != nil || event.Role != "project" {
+			t.Fatal(event, e)
+		}
+		l := protocol.SessionLaunch{Mode: protocol.ModeInteractive, Harness: name, SessionID: event.SessionID, Instructions: "hello", Skills: []protocol.SkillSpec{{Name: "tools", Dir: "skills"}}, Daemon: protocol.DaemonBindings{SessionToken: "secret"}}
+		m := harnesses.Manager{Root: root, Sources: map[string]harnesses.Source{name: {Path: bin}}}
+		plan, e := interactive.Prepare(t.Context(), &m, session.Bindings{API: "origin"}, l, []string{"--native"})
+		if e != nil {
+			t.Fatal(e)
+		}
+		if plan.Binary != bin || plan.Args[len(plan.Args)-1] != "--native" || !slices.Contains(plan.Env, "CONTINUUM_SECRET=secret") || !slices.Contains(plan.Env, "CONTINUUM_SKILLS=skills") || !slices.Contains(plan.Env, "CONTINUUM_INSTRUCTIONS=hello") {
+			t.Fatal(name, plan.Args)
 		}
 	}
+}
 
-	cfg := &config.Config{
-		Root:        root,
-		MachineName: "Birch",
-		Projects: map[string]config.ProjectConfig{
-			"atlas": {CheckoutPath: checkout, AllowedRoles: []string{"coder"}, Capabilities: []string{"git"}},
-		},
+func TestUsage_TranscriptTail(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
 	}
-
-	// Outside checkout and sibling prefix directory allow ONLY Room mode.
-	for _, dir := range []string{outside, sibling} {
-		modes := AvailableModes(cfg, dir)
-		if !slices.Equal(modes, []string{ModeRoom}) {
-			t.Fatalf("cwd %s: modes=%v, want [room]", dir, modes)
-		}
-		_, err := Run(t.Context(), Options{
-			Config:   cfg,
-			Cwd:      dir,
-			Harness:  "claude",
-			Mode:     ModeProject,
-			Launcher: &fakeLauncher{},
-			In:       strings.NewReader(""),
-			Out:      &bytes.Buffer{},
-			Err:      &bytes.Buffer{},
-		})
-		if !errors.Is(err, ErrProjectModeUnavailable) {
-			t.Fatalf("cwd %s: got %v, want ErrProjectModeUnavailable", dir, err)
-		}
+	root := t.TempDir()
+	q, e := buffer.Open(root, "m")
+	if e != nil {
+		t.Fatal(e)
 	}
-
-	// Inside configured checkout subdirectory, both Room and Project modes are offered.
-	if modes := AvailableModes(cfg, subDir); !slices.Equal(modes, []string{ModeRoom, ModeProject}) {
-		t.Fatalf("inside checkout modes=%v, want [room project]", modes)
+	path := filepath.Join(root, "usage.jsonl")
+	if e = os.WriteFile(path, []byte("{\"input_tokens\":10}\n"), 0600); e != nil {
+		t.Fatal(e)
 	}
-
-	// Unsupported interactive harness (e.g. vibe) is rejected.
-	if _, err := Run(t.Context(), Options{
-		Config:   cfg,
-		Cwd:      outside,
-		Harness:  "vibe",
-		Mode:     ModeRoom,
-		Room:     "studio",
-		Launcher: &fakeLauncher{},
-		In:       strings.NewReader(""),
-		Out:      &bytes.Buffer{},
-		Err:      &bytes.Buffer{},
-	}); !errors.Is(err, ErrUnsupportedHarness) {
-		t.Fatalf("got %v, want ErrUnsupportedHarness", err)
+	plan := interactive.Plan{Binary: "/bin/sh", Args: []string{"-c", `printf '%s' '{"message":{"usage":{"input_tokens":3,"cache_read_input_tokens":7}}}' >> "$FILE"`}, Env: []string{"FILE=" + path}, Transcript: path, Launch: protocol.SessionLaunch{SessionID: "s", SubscriptionID: "seat", Harness: "claude-code"}}
+	if err := plan.Run(t.Context(), session.Ledger{Queue: q, Machine: "m"}); err != nil {
+		t.Fatal(err)
 	}
-
-	// Room mode works anywhere with its own seat folder.
-	launcher := &fakeLauncher{}
-	var out, errBuf bytes.Buffer
-	info, err := Run(t.Context(), Options{
-		Config:   cfg,
-		Cwd:      outside,
-		Harness:  "pi",
-		Mode:     ModeRoom,
-		Room:     "studio",
-		Launcher: launcher,
-		In:       strings.NewReader(""),
-		Out:      &out,
-		Err:      &errBuf,
-		ResolveProgram: func(harness, mode, target, seatDir string) (string, []string, error) {
-			return "/bin/sh", []string{"-c", "printf 'ok:%s:%s' \"$1\" \"$2\"", "sh", harness, target}, nil
-		},
-	})
-	if err != nil {
-		t.Fatalf("room mode failed: %v", err)
+	file, v, err := q.Head()
+	if err != nil || v == nil {
+		t.Fatal(err)
 	}
-	if !strings.HasPrefix(info.SeatDir, filepath.Join(root, "state", "seats", "interactive-")) {
-		t.Fatalf("seat dir not isolated: %q", info.SeatDir)
+	u := v.(*protocol.UsageEntry)
+	if u.InputTokens != 3 || u.CacheReadTokens != 7 {
+		t.Fatal(u)
 	}
-	if out.String() != "ok:pi:studio" {
-		t.Fatalf("output=%q, want ok:pi:studio", out.String())
+	if e = q.Ack(file); e != nil {
+		t.Fatal(e)
 	}
-
-	// Project mode writes session metadata ONLY to the seat folder and exits cleanly on disconnect.
-	disconnect := make(chan struct{})
-	go func() {
-		time.Sleep(40 * time.Millisecond)
-		close(disconnect)
-	}()
-	projInfo, err := Run(t.Context(), Options{
-		Config:     cfg,
-		Cwd:        subDir,
-		Harness:    "agy",
-		Mode:       ModeProject,
-		Launcher:   launcher,
-		Disconnect: disconnect,
-		In:         strings.NewReader(""),
-		Out:        &bytes.Buffer{},
-		Err:        &errBuf,
-		ResolveProgram: func(_, _, _, _ string) (string, []string, error) {
-			return "/bin/sh", []string{"-c", "sleep 10"}, nil
-		},
-	})
-	if !errors.Is(err, ErrDisconnected) {
-		t.Fatalf("expected ErrDisconnected, got %v", err)
-	}
-	if projInfo.Project != "atlas" || !strings.HasPrefix(projInfo.SeatDir, filepath.Join(root, "state", "seats", "interactive-")) {
-		t.Fatalf("unexpected project session info: %+v", projInfo)
-	}
-	if _, err := os.Stat(filepath.Join(checkout, "session.meta")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("interactive session settings must never be written into the project checkout")
+	if _, v, err = q.Head(); v != nil || err != nil {
+		t.Fatal(v, err)
 	}
 }
