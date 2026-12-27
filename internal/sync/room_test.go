@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	v1 "github.com/walzen-group/continuum-proxy/protocol/v1"
+	v1 "github.com/walzen-group/continuum-proxy/legacy/v1"
 )
 
 func TestRoomSyncReadOnlyAndSwarmDetach(t *testing.T) {

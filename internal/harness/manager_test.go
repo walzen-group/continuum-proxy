@@ -21,7 +21,7 @@ import (
 	"github.com/walzen-group/continuum-proxy/internal/harness"
 	"github.com/walzen-group/continuum-proxy/internal/interactive"
 	"github.com/walzen-group/continuum-proxy/internal/sandbox"
-	v1 "github.com/walzen-group/continuum-proxy/protocol/v1"
+	v1 "github.com/walzen-group/continuum-proxy/legacy/v1"
 )
 
 const script = "#!/bin/sh\ntest -d \"$HOME\" || exit 2\necho client\n"

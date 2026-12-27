@@ -14,7 +14,7 @@ import (
 	"path/filepath"
 	"time"
 
-	v1 "github.com/walzen-group/continuum-proxy/protocol/v1"
+	v1 "github.com/walzen-group/continuum-proxy/legacy/v1"
 )
 
 func publish(path string, value any) error {

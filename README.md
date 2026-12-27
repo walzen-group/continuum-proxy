@@ -3,8 +3,9 @@
 A paired machine runs agents in its own checkouts. Main keeps the task queue,
 room log and assignments. Pairing a machine does not grant project access.
 
-The first release, v0.1.0, contains the [Go protocol package](protocol/v1)
-and [example exchanges](protocol/v1/testdata). It does not include executables.
+The [Continuum v3 protocol](protocol) is a standalone Go module. The
+current binaries still use the [legacy package](legacy/v1) and its
+[example exchanges](legacy/v1/testdata).
 
 ## Commands
 
@@ -130,16 +131,18 @@ link. Keep the harnesses directory on the local volume. Do not publish it.
 Use Go 1.24 or later. From the repository root, run:
 
 ```sh
-go test -v ./...
+cd protocol
+go vet ./...
+CGO_ENABLED=1 go test -race ./...
 ```
 
-Expect `PASS` and an `ok` line for `protocol/v1`. The tests run offline after
-Go downloads the public dependencies.
+The v3 tests run offline with the Go standard library. Run `go test ./...`
+from the repository root to test the existing binaries and legacy package.
 
-## Use the examples
+## Use the legacy examples
 
-Import `github.com/walzen-group/continuum-proxy/protocol/v1` and call
-`v1.LoadExamples()`. Look up a filename such as `hello.json` in the returned
+Import github.com/walzen-group/continuum-proxy/legacy/v1 and call
+v1.LoadExamples(). Look up a filename such as hello.json in the returned
 map. Each file contains one JSON message. Match WebSocket requests and
 replies by envelope ID. Pairing uses HTTP, and the MCP examples use
-`tools/call` over Streamable HTTP. Use `v1.ToolSchemas()` for `tools/list`.
+tools/call over Streamable HTTP. Use v1.ToolSchemas() for tools/list.
