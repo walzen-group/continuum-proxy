@@ -1,373 +1,246 @@
-// Package interactive implements continuum-proxy --interactive terminal sessions.
-// Room mode is available anywhere; Project mode is offered only when the current
-// working directory belongs to a configured project checkout on this machine.
 package interactive
 
 import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
-	"github.com/walzen-group/continuum-proxy/internal/config"
-	clients "github.com/walzen-group/continuum-proxy/internal/harness"
-	"github.com/walzen-group/continuum-proxy/internal/sandbox"
+	"github.com/walzen-group/continuum-proxy/internal/harnesses"
+	"github.com/walzen-group/continuum-proxy/internal/session"
+	"github.com/walzen-group/continuum-proxy/protocol"
 )
 
-const (
-	ModeRoom    = "room"
-	ModeProject = "project"
-)
-
-var (
-	// SupportedHarnesses lists the harnesses offered by --interactive.
-	SupportedHarnesses = []string{"claude", "agy", "pi"}
-
-	ErrProjectModeUnavailable = errors.New("project mode is only available inside a configured project checkout")
-	ErrUnsupportedHarness     = errors.New("unsupported interactive harness (choose claude, agy, or pi)")
-	ErrDisconnected           = errors.New("disconnected from Main; interactive session ended while Main kept the transcript and room log")
-)
-
-// Options configures an interactive terminal launch.
 type Options struct {
-	Manager    *clients.Manager
-	Config     *config.Config
-	Cwd        string
-	Harness    string
-	Mode       string
-	Room       string
-	Project    string
-	BridgeURL  string
-	Launcher   sandbox.Launcher
-	Disconnect <-chan struct{}
-	In         io.Reader
-	Out        io.Writer
-	Err        io.Writer
-	// ResolveProgram optionally overrides binary/arg resolution (useful in tests).
-	ResolveProgram func(harness, mode, target, seatDir string) (string, []string, error)
+	Harness, Room, Project, Role string
+	Args                         []string
 }
 
-// SessionInfo reports the chosen harness, mode, and isolated seat folder.
-type SessionInfo struct {
-	Harness   string
-	Mode      string
-	Project   string
-	Room      string
-	SeatDir   string
-	WorkDir   string
-	ExitError error
-}
-
-// MatchProjectCheckout returns the configured project name and resolved checkout
-// root when cwd lies inside a configured project checkout on this machine.
-func MatchProjectCheckout(cfg *config.Config, cwd string) (project, checkoutRoot string, ok bool) {
-	if cfg == nil || cwd == "" {
-		return "", "", false
+func (o Options) Register() (protocol.SessionEvent, error) {
+	if harnesses.Binary(o.Harness) == "" || (o.Project == "") == (o.Room == "") {
+		return protocol.SessionEvent{}, errors.New("interactive requires a harness and exactly one room or project")
 	}
-	absCwd, err := filepath.Abs(cwd)
+	if o.Role == "" {
+		o.Role = "project"
+		if o.Room != "" {
+			o.Role = "room"
+		}
+	}
+	return protocol.SessionEvent{SessionID: "interactive-" + rand.Text(), Harness: o.Harness, Room: o.Room, Project: o.Project, Role: o.Role, Kind: protocol.EventInteractiveRegister, Seq: 1, Timestamp: time.Now().UTC()}, nil
+}
+
+type Plan struct {
+	Binary     string
+	Args, Env  []string
+	Transcript string
+	Launch     protocol.SessionLaunch
+}
+
+func Prepare(ctx context.Context, m *harnesses.Manager, b session.Bindings, l protocol.SessionLaunch, args []string) (Plan, error) {
+	var plan Plan
+	if l.Mode != protocol.ModeInteractive || l.SessionID == "" || l.Daemon.SessionToken == "" && l.Env["CONTINUUM_SECRET"] == "" {
+		return plan, errors.New("missing interactive session credentials")
+	}
+	bin, err := m.Ensure(ctx, l.Harness)
 	if err != nil {
-		return "", "", false
+		return plan, err
 	}
-	resolvedCwd, err := filepath.EvalSymlinks(absCwd)
-	if err != nil {
-		resolvedCwd = filepath.Clean(absCwd)
+	dir := filepath.Join(m.Root, "state", "interactive", rand.Text())
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return plan, err
 	}
-	// Sort project names for deterministic selection if paths ever nest.
-	names := make([]string, 0, len(cfg.Projects))
-	for name := range cfg.Projects {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-
-	bestLen := -1
-	for _, name := range names {
-		raw := strings.TrimSpace(cfg.Projects[name].CheckoutPath)
-		if raw == "" {
-			continue
+	plan = Plan{Binary: bin, Launch: l, Env: b.Env(l, os.Environ()), Transcript: filepath.Join(dir, "usage.jsonl")}
+	prompt := session.Prompt(l)
+	switch l.Harness {
+	case "pi":
+		plan.Args = []string{"--session-dir", dir}
+		plan.Transcript = filepath.Join(dir, "*.jsonl")
+		for _, skill := range l.Skills {
+			plan.Args = append(plan.Args, "--skill", session.SkillPath(skill))
 		}
-		absRoot, err := filepath.Abs(raw)
+	case "claude-code":
+		var uuid [16]byte
+		rand.Read(uuid[:])
+		uuid[6] = uuid[6]&15 | 64
+		uuid[8] = uuid[8]&63 | 128
+		id := fmt.Sprintf("%x-%x-%x-%x-%x", uuid[:4], uuid[4:6], uuid[6:8], uuid[8:10], uuid[10:])
+		plan.Args = []string{"--session-id", id}
+		home, err := os.UserHomeDir()
 		if err != nil {
-			continue
+			return plan, err
 		}
-		resolvedRoot, err := filepath.EvalSymlinks(absRoot)
-		if err != nil {
-			resolvedRoot = filepath.Clean(absRoot)
+		config := os.Getenv("CLAUDE_CONFIG_DIR")
+		if config == "" {
+			config = filepath.Join(home, ".claude")
 		}
-		rel, err := filepath.Rel(resolvedRoot, resolvedCwd)
-		if err == nil && filepath.IsLocal(rel) && len(resolvedRoot) > bestLen {
-			bestLen = len(resolvedRoot)
-			project = name
-			checkoutRoot = resolvedRoot
-			ok = true
+		plan.Transcript = filepath.Join(config, "projects", "*", id+".jsonl")
+	case "agy":
+		plan.Args = []string{"--log-file", plan.Transcript}
+		if prompt != "" {
+			plan.Args = append(plan.Args, "--prompt-interactive", prompt)
 		}
-	}
-	return project, checkoutRoot, ok
-}
-
-// AvailableModes returns ["room"] outside configured project checkouts, and
-// ["room", "project"] when cwd belongs to a configured checkout.
-func AvailableModes(cfg *config.Config, cwd string) []string {
-	if _, _, ok := MatchProjectCheckout(cfg, cwd); ok {
-		return []string{ModeRoom, ModeProject}
-	}
-	return []string{ModeRoom}
-}
-
-// Run prompts for harness and mode (when not supplied), creates a separate seat
-// folder under <root>/state/seats/, launches the agent through internal/sandbox,
-// and exits cleanly on disconnect while Main retains the transcript and room log.
-func Run(ctx context.Context, opts Options) (SessionInfo, error) {
-	var info SessionInfo
-	if opts.Config == nil {
-		return info, errors.New("proxy config is required")
-	}
-	cwd := opts.Cwd
-	if cwd == "" {
-		var err error
-		cwd, err = os.Getwd()
-		if err != nil {
-			return info, err
-		}
-	}
-	in := opts.In
-	if in == nil {
-		in = os.Stdin
-	}
-	out := opts.Out
-	if out == nil {
-		out = os.Stdout
-	}
-	errOut := opts.Err
-	if errOut == nil {
-		errOut = os.Stderr
-	}
-	reader := bufio.NewReader(in)
-
-	matchedProject, checkoutRoot, inCheckout := MatchProjectCheckout(opts.Config, cwd)
-	modes := AvailableModes(opts.Config, cwd)
-
-	harness := strings.ToLower(strings.TrimSpace(opts.Harness))
-	if harness == "" {
-		var err error
-		harness, err = promptChoice(reader, out, "Select harness (claude, agy, pi)", SupportedHarnesses)
-		if err != nil {
-			return info, err
-		}
-	}
-	harness = normalizeInteractiveHarness(harness)
-	if !slices.Contains(SupportedHarnesses, harness) {
-		return info, fmt.Errorf("%w: %q", ErrUnsupportedHarness, harness)
-	}
-
-	mode := strings.ToLower(strings.TrimSpace(opts.Mode))
-	if mode == "" {
-		var err error
-		mode, err = promptChoice(reader, out, fmt.Sprintf("Select mode (%s)", strings.Join(modes, ", ")), modes)
-		if err != nil {
-			return info, err
-		}
-	}
-	switch mode {
-	case ModeRoom:
-	case ModeProject:
-		if !inCheckout {
-			return info, fmt.Errorf("%w (cwd: %s)", ErrProjectModeUnavailable, cwd)
-		}
-		if opts.Project != "" && opts.Project != matchedProject {
-			return info, fmt.Errorf("%w (cwd belongs to %q, not %q)", ErrProjectModeUnavailable, matchedProject, opts.Project)
-		}
-	default:
-		return info, fmt.Errorf("unknown mode %q (available: %s)", mode, strings.Join(modes, ", "))
-	}
-
-	room := strings.TrimSpace(opts.Room)
-	project := ""
-	if mode == ModeProject {
-		project = matchedProject
-	} else if room == "" {
-		fmt.Fprint(out, "Room name: ")
-		line, err := reader.ReadString('\n')
-		if err != nil && !errors.Is(err, io.EOF) {
-			return info, err
-		}
-		room = strings.TrimSpace(line)
-		if room == "" {
-			return info, errors.New("room name is required in room mode")
-		}
-	}
-
-	seatName := fmt.Sprintf("interactive-%d-%s", time.Now().Unix(), strings.ToLower(rand.Text()[:6]))
-	seatDir := filepath.Join(opts.Config.Root, "state", "seats", seatName)
-	if err := os.MkdirAll(seatDir, 0o700); err != nil {
-		return info, err
-	}
-	// Keep interactive session metadata strictly inside its seat folder, never in project checkouts.
-	meta := fmt.Sprintf("harness=%s\nmode=%s\nroom=%s\nproject=%s\n", harness, mode, room, project)
-	if err := os.WriteFile(filepath.Join(seatDir, "session.meta"), []byte(meta), 0o600); err != nil {
-		return info, err
-	}
-
-	workDir := seatDir
-	if mode == ModeProject {
-		workDir = checkoutRoot
-	}
-
-	launcher := opts.Launcher
-	if launcher == nil {
-		launcher = sandbox.New()
-	}
-	policy := sandbox.PolicyFor(opts.Config, project)
-	policy.WorkFolder = workDir
-	policy.SeatFolder = seatDir
-	env := []string{
-		"PATH=" + os.Getenv("PATH"),
-		"HOME=" + seatDir,
-		"TERM=" + termOrDefault(),
-		"CONTINUUM_ROOT=" + opts.Config.Root,
-		"CONTINUUM_INTERACTIVE=1",
-		"CONTINUUM_MODE=" + mode,
-	}
-	if opts.BridgeURL != "" {
-		env = append(env, "CONTINUUM_URL="+opts.BridgeURL)
-	}
-	if room != "" {
-		env = append(env, "CONTINUUM_ROOM="+room)
-	}
-	policy.Env = append(env, clients.RuntimeEnv(opts.Config.Root)...)
-
-	resolve := opts.ResolveProgram
-	if resolve == nil {
-		resolve = defaultInteractiveProgram
-	}
-	target := room
-	if mode == ModeProject {
-		target = project
-	}
-	program, args, err := resolve(harness, mode, target, seatDir)
-	if err != nil {
-		return info, err
-	}
-
-	if opts.ResolveProgram == nil {
-		manager := opts.Manager
-		if manager == nil {
-			manager, err = clients.NewManager(opts.Config.Root, clients.ManagerOptions{Versions: opts.Config.Harnesses.Versions})
-			if err != nil {
-				return info, err
+	case "vibe":
+		home := os.Getenv("VIBE_HOME")
+		if home == "" {
+			base, e := os.UserHomeDir()
+			if e != nil {
+				return plan, e
 			}
+			home = filepath.Join(base, ".vibe")
 		}
-		program, err = manager.Ensure(ctx, harness)
-		if err != nil {
-			return info, err
+		plan.Transcript = filepath.Join(home, "logs", "session", "*", "messages.jsonl")
+		if prompt != "" {
+			plan.Args = []string{prompt}
 		}
 	}
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	if prompt != "" && (l.Harness == "pi" || l.Harness == "claude-code") {
+		plan.Args = append(plan.Args, "--append-system-prompt", prompt)
+	}
+	if l.Model != "" && l.Harness != "vibe" {
+		plan.Args = append(plan.Args, "--model", l.Model)
+	}
+	if pattern := m.Sources[l.Harness].Transcript; pattern != "" {
+		plan.Transcript = strings.ReplaceAll(os.ExpandEnv(pattern), "{session}", l.SessionID)
+	}
+	plan.Env = append(plan.Env, "CONTINUUM_TRANSCRIPT="+plan.Transcript)
+	plan.Args = append(plan.Args, args...)
+	return plan, nil
+}
 
-	cmd, err := launcher.Command(runCtx, policy, program, args)
+func (p Plan) Run(ctx context.Context, ledger session.Ledger) error {
+	cmd := exec.CommandContext(ctx, p.Binary, p.Args...)
+	cmd.Env = p.Env
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	offsets := map[string]int64{}
+	paths, err := filepath.Glob(p.Transcript)
 	if err != nil {
-		return info, err
+		return err
 	}
-	cmd.Stdin = in
-	cmd.Stdout = out
-	cmd.Stderr = errOut
-	cmd.Cancel = func() error {
-		if cmd.Process != nil {
-			return cmd.Process.Signal(os.Interrupt)
+	for _, path := range paths {
+		if st, err := os.Stat(path); err == nil {
+			offsets[path] = st.Size()
 		}
-		return nil
 	}
-	cmd.WaitDelay = 2 * time.Second
-
 	if err := cmd.Start(); err != nil {
-		closeExtraFiles(cmd)
-		return info, err
+		return err
 	}
-	closeExtraFiles(cmd)
-
-	info = SessionInfo{
-		Harness: harness,
-		Mode:    mode,
-		Project: project,
-		Room:    room,
-		SeatDir: seatDir,
-		WorkDir: workDir,
-	}
-
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
-
-	if opts.Disconnect == nil {
-		info.ExitError = <-done
-		return info, info.ExitError
-	}
-
-	select {
-	case err := <-done:
-		info.ExitError = err
-		return info, err
-	case <-opts.Disconnect:
-		cancel()
-		info.ExitError = <-done
-		fmt.Fprintln(errOut, ErrDisconnected.Error())
-		return info, ErrDisconnected
-	}
-}
-
-func promptChoice(reader *bufio.Reader, out io.Writer, label string, allowed []string) (string, error) {
-	fmt.Fprintf(out, "%s: ", label)
-	line, err := reader.ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return "", err
-	}
-	choice := strings.ToLower(strings.TrimSpace(line))
-	choice = normalizeInteractiveHarness(choice)
-	if choice == "" {
-		return "", errors.New("selection cancelled")
-	}
-	if !slices.Contains(allowed, choice) {
-		return "", fmt.Errorf("invalid selection %q (allowed: %s)", choice, strings.Join(allowed, ", "))
-	}
-	return choice, nil
-}
-
-func normalizeInteractiveHarness(h string) string {
-	switch strings.ToLower(strings.TrimSpace(h)) {
-	case "claude-code", "claudecode", "claude code":
-		return "claude"
-	default:
-		return strings.ToLower(strings.TrimSpace(h))
-	}
-}
-
-func defaultInteractiveProgram(harness, mode, target, _ string) (string, []string, error) {
-	if !slices.Contains(SupportedHarnesses, harness) {
-		return "", nil, fmt.Errorf("%w: %q", ErrUnsupportedHarness, harness)
-	}
-	_ = mode
-	_ = target
-	return harness, nil, nil
-}
-
-func closeExtraFiles(cmd *exec.Cmd) {
-	for _, f := range cmd.ExtraFiles {
-		if f != nil {
-			_ = f.Close()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case err := <-done:
+			return errors.Join(err, p.tail(ledger, offsets, true))
+		case <-tick.C:
+			if err := p.tail(ledger, offsets, false); err != nil {
+				cmd.Process.Kill()
+				<-done
+				return err
+			}
 		}
 	}
 }
 
-func termOrDefault() string {
-	if t := os.Getenv("TERM"); t != "" {
-		return t
+func (p Plan) tail(ledger session.Ledger, offsets map[string]int64, final bool) error {
+	paths, err := filepath.Glob(p.Transcript)
+	if err != nil {
+		return err
 	}
-	return "xterm-256color"
+	for _, path := range paths {
+		f, err := os.Open(path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return err
+		}
+		err = p.read(f, ledger, offsets, final)
+		f.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p Plan) read(f *os.File, ledger session.Ledger, offsets map[string]int64, final bool) error {
+	offset := offsets[f.Name()]
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return err
+	}
+	r := bufio.NewReader(f)
+	for {
+		line, err := r.ReadBytes('\n')
+		if err != nil && err != io.EOF {
+			return err
+		}
+		if err == io.EOF && (!final || len(line) == 0) {
+			return nil
+		}
+		if sample, ok := parse(line); ok {
+			ref := fmt.Sprintf("%s:%d", f.Name(), offset)
+			if e := ledger.Usage(p.Launch, ref, sample); e != nil {
+				return e
+			}
+		}
+		offset += int64(len(line))
+		offsets[f.Name()] = offset
+	}
+}
+
+func parse(line []byte) (protocol.UsageSample, bool) {
+	var entry struct {
+		Model         string
+		Message       json.RawMessage
+		Usage         json.RawMessage
+		UsageMetadata json.RawMessage
+	}
+	if json.Unmarshal(line, &entry) != nil {
+		return protocol.UsageSample{}, false
+	}
+	switch {
+	case len(entry.Usage) > 0:
+		line = entry.Usage
+	case len(entry.UsageMetadata) > 0:
+		line = entry.UsageMetadata
+	case len(entry.Message) > 0 && entry.Message[0] == '{':
+		return parse(entry.Message)
+	}
+	var sample protocol.UsageSample
+	if json.Unmarshal(line, &sample) != nil {
+		return sample, false
+	}
+	var native struct {
+		Input, Output, CacheRead, CacheWrite                            int
+		CacheReadInput                                                  int `json:"cache_read_input_tokens"`
+		CacheCreated                                                    int `json:"cache_creation_input_tokens"`
+		Prompt                                                          int `json:"prompt_tokens"`
+		Completion                                                      int `json:"completion_tokens"`
+		PromptTokenCount, CandidatesTokenCount, CachedContentTokenCount int
+		InputTokens, OutputTokens, CachedInputTokens                    int
+		Cost                                                            struct{ Total float64 }
+	}
+	if json.Unmarshal(line, &native) != nil {
+		return sample, false
+	}
+	sample.InputTokens += native.Input + native.Prompt + native.PromptTokenCount + native.InputTokens
+	sample.OutputTokens += native.Output + native.Completion + native.CandidatesTokenCount + native.OutputTokens
+	sample.CacheReadTokens += native.CacheRead + native.CacheReadInput + native.CachedInputTokens + native.CachedContentTokenCount
+	sample.CacheWriteTokens += native.CacheWrite + native.CacheCreated
+	sample.DollarAmount += native.Cost.Total
+	if entry.Model != "" {
+		sample.Model = entry.Model
+	}
+	return sample, sample.InputTokens+sample.OutputTokens+sample.CacheReadTokens+sample.CacheWriteTokens > 0 || sample.DollarAmount > 0
 }

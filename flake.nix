@@ -1,15 +1,21 @@
 {
-  description = "Continuum proxy tools and NixOS Docker base";
+  description = "Continuum v3 remote execution client";
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-
-  outputs = { nixpkgs, ... }: {
-    packages = nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (system:
-      let
-        pkgs = import nixpkgs { inherit system; };
-        profile = pkgs.callPackage ./nix/profile.nix { };
-      in {
-        proxy-profile = profile;
-        proxy-image = import ./image/base.nix { inherit nixpkgs pkgs profile system; };
-      });
-  };
+  outputs = { nixpkgs, ... }:
+    let
+      systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
+    in {
+      packages = nixpkgs.lib.genAttrs systems (system:
+        let pkgs = nixpkgs.legacyPackages.${system}; in {
+          default = pkgs.buildGoModule {
+            pname = "continuum-proxy";
+            version = "3.0.0-dev";
+            src = ./.;
+            vendorHash = "sha256-ZjhG+cSm5S0PKZDmL3MNvA1VPi22nRrbOANiS/W9W+E=";
+            subPackages = [ "cmd/continuum-proxy" "cmd/continuum-proxy-supervisor" ];
+            ldflags = [ "-s" "-w" "-X main.version=3.0.0-dev" ];
+            meta.mainProgram = "continuum-proxy";
+          };
+        });
+    };
 }

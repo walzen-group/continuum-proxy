@@ -1,289 +1,49 @@
 name: CI
-
 on:
-  push:
-    branches: ['**']
   pull_request:
+  push:
+    branches: [main]
   workflow_call:
-    inputs:
-      release:
-        type: boolean
-        default: false
-
 permissions:
   contents: read
-
-concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ inputs.release || false }}
-  cancel-in-progress: true
-
 jobs:
-  changes:
-    runs-on: ubuntu-24.04
-    outputs:
-      base: ${{ steps.filter.outputs.base }}
-      docs_only: ${{ steps.filter.outputs.docs_only }}
-      go: ${{ steps.filter.outputs.go }}
-      image: ${{ steps.filter.outputs.image }}
-      workflow: ${{ steps.filter.outputs.workflow }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - id: filter
-        shell: bash
-        env:
-          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          RELEASE: ${{ inputs.release }}
-        run: |
-          # A new branch push has no before SHA. Compare it with its fork
-          # point so a Go-only first push does not rebuild the image.
-          if [[ "$RELEASE" != true && "$BEFORE" =~ ^0+$ && "$GITHUB_REF" != refs/heads/main ]]; then
-            BEFORE=$(git merge-base HEAD origin/main || true)
-          fi
-          if [[ "$RELEASE" == true || -z "$BEFORE" ]] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-            BEFORE=$(git hash-object -w -t tree /dev/null)
-          fi
-          git diff --no-renames --name-only -z "$BEFORE" HEAD > "$RUNNER_TEMP/paths"
-          docs_only=true go=false image=false workflow=false
-          while IFS= read -r -d '' path; do
-            case "$path" in
-              .github/workflows/*|.github/actions/*) workflow=true ;;
-              *.nix|*.lock|nix/*|profile/*|profiles/*|wrappers/*|hooks/*|image/*|docker/*|Dockerfile*|Containerfile*|.dockerignore|scripts/setup-linux.sh)
-                image=true ;;
-              *.go|go.mod|go.sum) go=true ;;
-              *.md|docs/*|LICENSE*) continue ;;
-              protocol/*) go=true ;;
-              *) go=true ;;
-            esac
-            docs_only=false
-          done < "$RUNNER_TEMP/paths"
-          if [[ "$workflow" == true || "$RELEASE" == true ]]; then
-            go=true image=true docs_only=false
-          fi
-          {
-            echo "base=$BEFORE"
-            echo "docs_only=$docs_only"
-            echo "go=$go"
-            echo "image=$image"
-            echo "workflow=$workflow"
-          } | tee -a "$GITHUB_OUTPUT"
-
-  docs:
-    needs: changes
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Check changed Markdown
-        env:
-          BASE: ${{ needs.changes.outputs.base }}
-        run: |
-          git diff --name-only --no-renames --diff-filter=AMT -z "$BASE" HEAD -- '*.md' |
-            xargs -0 -r -I '{}' printf './%s\0' '{}' |
-            xargs -0 -r npx --yes markdownlint-cli2@0.18.1
-
   test:
-    needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
         with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: '1.24.x'
-          cache: true
-          cache-dependency-path: |
-            go.mod
-            go.sum
-      - name: Install bubblewrap for the child-process containment test
-        run: |
-          # Only Ubuntu supplies this dependency. An unrelated runner feed
-          # returned HTTP 403 during apt update and prevented the Go tests.
-          sources=/etc/apt/sources.list.d/ubuntu.sources
-          if [[ ! -s "$sources" ]]; then sources=/etc/apt/sources.list; fi
-          apt=(sudo apt-get -o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=-)
-          "${apt[@]}" update -qq
-          "${apt[@]}" install -y --no-install-recommends bubblewrap
-          bwrap --version
-          # Ubuntu 24.04 restricts unprivileged user namespaces. Grant
-          # them to the packaged launcher, not to the runner as a whole.
-          if [[ $(sysctl -n kernel.apparmor_restrict_unprivileged_userns) == 1 ]]; then
-            printf '%s\n' 'abi <abi/4.0>,' \
-              'profile bwrap /usr/bin/bwrap flags=(unconfined) {' \
-              '  userns,' '}' | sudo apparmor_parser -r
-          fi
-      - run: go test -v -count=1 ./...
-        env:
-          CONTINUUM_REQUIRE_BWRAP: '1'
-
-  # The image needs only this archive. Do not wait for the macOS queue.
-  linux-amd64:
-    needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
-    runs-on: ubuntu-24.04
-    env:
-      GOOS: linux
-      GOARCH: amd64
-      CGO_ENABLED: '0'
-      PLATFORM: linux-amd64
-    steps: &compile
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: stable
-          cache: true
-          cache-dependency-path: |
-            go.mod
-            go.sum
-      - name: Compile packages and archive commands
-        id: compile
-        shell: bash
-        run: |
-          mkdir bin
-          go build -trimpath -buildvcs=true -o bin/ ./cmd/...
-          for cmd in continuum continuum-proxy continuum-sandbox continuum-proxy-supervisor; do
-            test -x "bin/$cmd"
-            go version -m "bin/$cmd" | grep -F "vcs.revision=$GITHUB_SHA"
-          done
-          report=$(bin/continuum-proxy probe)
-          echo "$report"
-          test "$(jq -r .commit <<<"$report")" = "$GITHUB_SHA"
-          tar -czf "continuum-proxy-$PLATFORM.tar.gz" -C bin .
-          echo 'archive=true' >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.compile.outputs.archive == 'true' && (inputs.release || (env.PLATFORM == 'linux-amd64' && needs.changes.outputs.image == 'true'))
-        with:
-          name: platform-${{ env.PLATFORM }}
-          path: continuum-proxy-${{ env.PLATFORM }}.tar.gz
-          if-no-files-found: error
-          compression-level: 0
-
-  build:
-    needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
+          go-version: '1.26.x'
+      - run: test -z "$(gofmt -l cmd internal protocol)"
+      - run: go vet ./... && CGO_ENABLED=1 go test -race ./...
+      - run: cd protocol && go vet ./... && CGO_ENABLED=1 go test -race ./...
+  binaries:
+    runs-on: ubuntu-latest
     strategy:
-      fail-fast: false
       matrix:
-        include:
-          - {goos: linux, goarch: arm64, runner: ubuntu-24.04-arm}
-          - {goos: darwin, goarch: arm64, runner: macos-26}
-          - {goos: darwin, goarch: amd64, runner: macos-15-intel}
-    runs-on: ${{ matrix.runner }}
-    env:
-      GOOS: ${{ matrix.goos }}
-      GOARCH: ${{ matrix.goarch }}
-      CGO_ENABLED: '0'
-      PLATFORM: ${{ matrix.goos }}-${{ matrix.goarch }}
-    steps: *compile
-
-  image:
-    needs: [changes, test, linux-amd64]
-    env:
-      HARNESS_PATH: '/[a-z0-9]+-(agy|claude|pi|vibe|mistral-vibe)([-_.]|$)'
-    if: needs.changes.outputs.image == 'true'
-    runs-on: ubuntu-24.04
+        target: [linux-amd64, linux-arm64, darwin-arm64, darwin-amd64, windows-amd64]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
         with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: platform-linux-amd64
-      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-      - name: Identify the locked derivations
-        id: inputs
-        run: |
-          for output in profile image; do
-            drv=$(nix eval --raw --no-update-lock-file ".#proxy-$output.drvPath")
-            echo "$output=$(basename "$drv")" | tee -a "$GITHUB_OUTPUT"
-          done
-      - name: Cache only the tool profile closure
-        id: profile
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/profile-store
-          key: proxy-profile-${{ steps.inputs.outputs.profile }}
-      - name: Install the profile and check native namespaces
+          go-version: '1.26.x'
+      - name: Cross compile both programs
         env:
-          CACHED: ${{ steps.profile.outputs.cache-hit }}
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ github.ref_name }}
         run: |
-          store="file://$RUNNER_TEMP/profile-store"
-          if [[ "$CACHED" == true ]]; then
-            nix copy --no-check-sigs --from "$store" "$(nix eval --raw .#proxy-profile.outPath)"
-          fi
-          nix build --no-update-lock-file .#proxy-profile -o profile-result
-          nix path-info --recursive "$(readlink -e profile-result)" > "$RUNNER_TEMP/profile-paths"
-          if grep -E "$HARNESS_PATH" "$RUNNER_TEMP/profile-paths"; then
-            echo 'Refusing to cache a harness in the public profile' >&2
-            exit 1
-          fi
-          if [[ "$CACHED" != true ]]; then
-            nix copy --to "$store?compression=zstd" "$(readlink -e profile-result)"
-          fi
-          image/namespace-policy.sh "$RUNNER_TEMP"
-          image/setup-smoke.sh
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.profile.outputs.cache-hit != 'true'
+          export GOOS=${TARGET%-*} GOARCH=${TARGET#*-} CGO_ENABLED=0
+          go build -trimpath -ldflags="-s -w -X main.version=$VERSION" -o dist/ ./cmd/...
+          cd dist
+          for f in *; do mv "$f" "${f%.exe}-$TARGET${f#${f%.exe}}"; done
+      - uses: actions/upload-artifact@v4
         with:
-          path: ${{ runner.temp }}/profile-store
-          key: ${{ steps.profile.outputs.cache-primary-key }}
-      - name: Cache the imported NixOS base independently of Go
-        id: base
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/base.tar.zst
-          key: proxy-base-${{ steps.inputs.outputs.image }}
-      - name: Load or build the pinned base
-        shell: bash
-        env:
-          CACHED: ${{ steps.base.outputs.cache-hit }}
-        run: |
-          if [[ "$CACHED" == true ]]; then
-            zstd -dc "$RUNNER_TEMP/base.tar.zst" | docker load
-          else
-            nix build --no-update-lock-file .#proxy-image -o image-result
-            docker import image-result/tarball/nixos-system-x86_64-linux.tar.gz proxy-base:local
-          fi
-          docker run --rm --network none --entrypoint /sw/bin/bash proxy-base:local \
-            -c 'printf "%s\n" /nix/store/*' > "$RUNNER_TEMP/base-paths"
-          if grep -E "$HARNESS_PATH" "$RUNNER_TEMP/base-paths"; then
-            echo 'Refusing to export a harness in the public image' >&2
-            exit 1
-          fi
-          if [[ "$CACHED" != true ]]; then
-            docker save proxy-base:local | zstd -T0 -1 -o "$RUNNER_TEMP/base.tar.zst"
-          fi
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.base.outputs.cache-hit != 'true'
-        with:
-          path: ${{ runner.temp }}/base.tar.zst
-          key: ${{ steps.base.outputs.cache-primary-key }}
-      - name: Check offline startup and online harness installs on disposable volumes
-        run: |
-          mkdir bin
-          tar -xzf continuum-proxy-linux-amd64.tar.gz -C bin
-          docker build -f Dockerfile --build-arg BASE_IMAGE=proxy-base:local -t "proxy:$GITHUB_SHA" bin
-          # A partially masked /proc prevents an unprivileged child PID
-          # namespace from mounting its own procfs. Keep uid 1000, zero
-          # capabilities, no new privileges and the private PID namespace.
-          opts=(--cap-drop ALL --security-opt no-new-privileges --security-opt apparmor=proxy-smoke
-                --security-opt systempaths=unconfined
-                --security-opt "seccomp=$RUNNER_TEMP/proxy.json")
-          image/smoke.sh "proxy:$GITHUB_SHA" "$GITHUB_SHA" "${opts[@]}"
-      - if: inputs.release
-        run: docker save "proxy:$GITHUB_SHA" | gzip -1 > continuum-proxy-image-linux-amd64.tar.gz
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: inputs.release
-        with:
-          name: platform-image
-          path: continuum-proxy-image-linux-amd64.tar.gz
-          if-no-files-found: error
-          compression-level: 0
+          name: binaries-${{ matrix.target }}
+          path: dist/
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t proxy-smoke .
+      - run: docker run --rm --entrypoint continuum-proxy proxy-smoke --version
+      - run: docker run --rm --entrypoint continuum-proxy-supervisor proxy-smoke --help

@@ -1,8 +1,0 @@
-{
-  "version": "v1",
-  "id": "h-import",
-  "kind": "harness_response",
-  "payload": {
-    "agent_id": "agent-42"
-  }
-}
